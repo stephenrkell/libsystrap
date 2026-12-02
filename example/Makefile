@@ -305,8 +305,10 @@ DYNSUBST ?= $(shell which $${ELFTIN:+$${ELFTIN}/dynsubst/}dynsubst)
 ifeq ($(DYNAPPEND),)
 $(warning No DYNAPPEND or ELFTIN, so trace-syscalls-ld.so will not support debugging properly (ELFTIN is $(ELFTIN)).)
 endif
+ifneq ($(MAKECMDGOALS),clean)
 ifeq ($(DYNSUBST),)
 $(error No DYNSUBST or ELFTIN, so can't build a wraparound loader.)
+endif
 endif
 # FIXME: localize all global symbols except maybe _start?
 export SHELL := /bin/bash             # for '<<<'
