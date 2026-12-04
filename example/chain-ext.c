@@ -29,10 +29,7 @@ __trace_syscalls_pre_handling(struct generic_syscall *gsp);
 void __attribute__((visibility("protected")))
 __trace_syscalls_post_handling(struct generic_syscall *gsp, long ret);
 
-static struct link_map temporary_link_map = {
-	.l_name = "", /* XXX: set the name to something sensible? Do we want to "be the executable"? */
-	.l_ld = &_DYNAMIC[0]
-};
+static struct link_map temporary_link_map;
 extern int _start;
 #if MAPPING_MAX != 16
 #error "MAPPING_MAX is not what we expected"
@@ -103,7 +100,12 @@ static void set_temporary_link_map(ElfW(Ehdr) *ehdr, ElfW(Shdr) *shdrs, ElfW(Phd
 		ElfW(Addr) max_vaddr_this_obj = phdrs[i].p_vaddr + phdrs[i].p_memsz;
 		if (max_vaddr_this_obj > max_vaddr) max_vaddr = max_vaddr_this_obj;
 	}
-	temporary_link_map.l_addr = ldso_load_addr = inferior_load_addr;
+	ldso_load_addr = inferior_load_addr;
+	temporary_link_map = (struct link_map) {
+		.l_addr = inferior_load_addr,
+		.l_name = (char*) load_ctxt.loadee_path,
+		.l_ld = load_ctxt.loadee->dynamic
+	};
 	ldso_end_addr = ldso_load_addr + max_vaddr;
 }
 static void clear_temporary_link_map(ElfW(Dyn) *created_dt_debug)
@@ -261,6 +263,8 @@ void __hook_pre_enter(struct chain_load_ctxt *cc)
 	start_tracing(p_auxv, /* apply replacements from asm block? */ 1, cc);
 
 	// this is undoing the effect of set_temporary_link_map
+	// XXX: with lazy instrumentation, perhaps it's too soon to clear this? Just wait
+	// for the real ld.so to overwrite r_map?
 	clear_temporary_link_map(cc->our_dt_debug);
 
 	/* Tweak the environment. We want ourselves (canonically) to be the head of the 
