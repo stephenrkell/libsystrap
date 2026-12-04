@@ -107,11 +107,12 @@ static void insert_lcall_trap_site_with_retaddr(void *retaddr_pos, intptr_t byte
 #undef MAX_SHIFT
 }
 
-void replace_syscall(unsigned char *pos, unsigned len, void *limit)
+void replace_syscall(unsigned char *pos, unsigned len, void *limit, ElfW(Addr) pos_vaddr, ElfW(Addr) max_vaddr, _Bool dso_has_bumpers)
 {
 	assert(len >= 2);
-	unsigned char replacement_ud2[] = { (unsigned char) 0x0f, (unsigned char) 0x0b }; // ud2
-	unsigned char replacement_lcall[] = { (unsigned char) 0xff, (unsigned char) 0x98 }; // lcall  *0xnnnnnnnn(%rax) 
+	static unsigned char replacement_ud2[] = { (unsigned char) 0x0f, (unsigned char) 0x0b }; // ud2
+	static unsigned char replacement_lcall_rax[] = { (unsigned char) 0xff, (unsigned char) 0x98 }; // lcall  *0xnnnnnnnn(%rax)
+	static unsigned char replacement_lcall_rip[] = { (unsigned char) 0xff, (unsigned char) 0x1d }; // lcall  *0xnnnnnnnn(%rip)
 #ifdef __i386__
 	if (is_sysenter_instr(pos, pos + len) &&
 			(uintptr_t) pos >= (uintptr_t) fake_sysinfo &&
@@ -147,18 +148,36 @@ void replace_syscall(unsigned char *pos, unsigned len, void *limit)
 	{
 		debug_printf(1, "Replacing syscall at %p with trap (lcall via *0xPUNNED(%rax))\n", pos);
 		insert_lcall_trap_site_with_retaddr(pos + 6, bytes);
-		replace_instruction_with(pos, len, replacement_lcall, sizeof replacement_lcall);
+		replace_instruction_with(pos, len, replacement_lcall_rax, sizeof replacement_lcall_rax);
 		/* We need to mark the low-2GB flipper page(s) touched by this pun as
 		 * unavailable for other use. */
 		// TODO: check that the bit is not already set! oh, but hmm, other puns are OK.
 		// GAH. One bitmap is not enough after all. For now, we just skip the check,
 		// meaning later-loaded code may silently start punning into non-flipper mappings,
-		// which is bad.
-		if (set_low_addr_in_use)
+		// which is bad. FIXME.
+		if (set_low_addr_in_use) /* HACK: weak symbol, in example/bootstrap.c; FIXME: move it! */
 		{
-			set_low_addr_in_use((void*) bytes);
-			set_low_addr_in_use((void*)(bytes + SYSCALL_MAX));
+			set_low_addr_in_use((void*)(intptr_t) bytes);
+			set_low_addr_in_use((void*)((intptr_t) bytes + SYSCALL_MAX));
 		}
+	}
+	else if (
+#ifdef __x86_64__
+		dso_has_bumpers /* FIXME: distinguish pre-bumper and post-bumper, for brk areas */ &&
+		pos + len + 4 <= (unsigned char *) limit &&
+		(memcpy(&bytes, pos+len, 4), (  /* FIXME: use LCALL_BUMPER_* defines */
+		        (pos                  + len + 4 + bytes >= pos - pos_vaddr + (uintptr_t) max_vaddr)
+		     || ((intptr_t) pos_vaddr + len + 4 + bytes <= -6) /* land in bumper 6 bytes before vaddr 0 */
+		  )
+		)
+#else
+		0 /* we don't use lcall except on x86_64 */
+#endif
+	)
+	{
+		debug_printf(1, "Replacing syscall at %p with trap (lcall via *0xPUNNED(%rip))\n", pos);
+		insert_lcall_trap_site_with_retaddr(pos + 6, bytes);
+		replace_instruction_with(pos, len, replacement_lcall_rip, sizeof replacement_lcall_rip);
 	}
 	else
 	{
@@ -184,9 +203,11 @@ void walk_instructions(unsigned char *pos, unsigned char *end,
 	}
 }
 
-int set_default_trap(unsigned char *pos, unsigned len, void *limit)
+int set_default_trap(unsigned char *pos, unsigned len, void *args_as_void)
 {
-	replace_syscall(pos, len, limit);
+	struct set_default_trap_args *args = args_as_void;
+	replace_syscall(pos, len, args->limit, pos - (unsigned char*) args->load_addr,
+		(uintptr_t) args->bumper_start_addr - (uintptr_t) args->load_addr, args->has_bumpers);
 	return 0;
 }
 struct set_trap_closure
@@ -270,7 +291,7 @@ void trap_one_instruction_range(unsigned char *begin_instr_pos, unsigned char *e
 	}
 }
 
-_Bool addr_is_in_ld_so(const void *pos)
+_Bool addr_is_in_ld_so(const void *pos, struct link_map *maybe_l_containing_addr)
 {
 	extern void *__tls_get_addr(); // in ld.so
 	static struct link_map *ld_so_link_map;
@@ -278,7 +299,21 @@ _Bool addr_is_in_ld_so(const void *pos)
 	if (!ld_so_link_map)
 	{
 		debug_printf(1, "_r_debug is at %p\n", &_r_debug);
-		ld_so_link_map = get_highest_loaded_object_below(__tls_get_addr);
+		struct link_map *candidate_link_map = get_highest_loaded_object_below(__tls_get_addr);
+		/* XXX: if run early in a chain load context, this may return the
+		 * temporary link map representing the chain loader. In general we
+		 * need to validate somehow that it is the dynamic linker. Should
+		 * we not be looking at the auxval or something? For now let's
+		 * rule out cases that look like the executable; the temporary
+		 * link map falls into this category.
+		 *
+		 * Flip side: in a chain load context, when we have the temporary
+		 * link map, we have mapped the ld.so but it does not appear in the
+		 * link map! This is wrong. */
+		if (!candidate_link_map) return 0;
+		if (candidate_link_map && candidate_link_map->l_name[0] == '\0')
+		{ return 0; /* no ld.so yet */ }
+		ld_so_link_map = candidate_link_map; // FIXME: too accepting
 		debug_printf(1, "We think (the real) ld.so's link map is at %p, base %p, filename %s\n",
 			ld_so_link_map,
 			ld_so_link_map ? (void*) ld_so_link_map->l_addr : (void*) -1,
@@ -294,7 +329,8 @@ _Bool addr_is_in_ld_so(const void *pos)
 			(void*) ld_so_link_map->l_addr);
 	}
 
-	struct link_map *range_link_map = get_highest_loaded_object_below((void*) pos);
+	struct link_map *range_link_map = maybe_l_containing_addr ? maybe_l_containing_addr
+		: get_highest_loaded_object_below((void*) pos);
 	_Bool ret = (ld_so_link_map && range_link_map &&
 		ld_so_link_map == range_link_map &&
 			(!ld_so_end || (uintptr_t) pos < (uintptr_t) ld_so_end));
@@ -500,15 +536,37 @@ int trap_at_vperm_range_cb(struct vperm_range *r, void *arg)
 		assert(fm);
 		if (!fm) abort();
 	}
-	/* Just what trap_one_mapping would have done */
-	unsigned char *limit = (unsigned char *)((uintptr_t) r->addr + (r->npages << LOG_MIN_PAGE_SIZE));
+	/* HACK: it must not be us, the executable or the inferior ld.so. It won't be us,
+	 * by construction, because we don't instrument ourselves.
+	 * FIXME: all this is dependent on how we map the object in bootstrap.c.
+	 * And we register the bumper areas in a global data structure. So maybe we should
+	 * just search for usable bumpers in that structure? */
+	_Bool dso_has_bumpers = !(
+			FILE_META_DESCRIBES_EXECUTABLE(fm) /* executable */
+//#ifdef CHAIN_LOADER
+			|| addr_is_in_ld_so(r->addr, fm->l)
+//#endif
+			);
+	/* FIXME: we are abusing 'limit' here and we may omit to lcall-instrument some
+	 * viable instructions as a result. The issue is that 'limit' refers to a page
+	 * boundary of the vperm area. We might have removed vperms from the next page
+	 * already, even though a syscall instruction, extended to include a 4-byte
+	 * punning displacement, spans into that page. */
+	struct set_default_trap_args args = (struct set_default_trap_args) {
+		.limit = (unsigned char *)((uintptr_t) r->addr + (r->npages << LOG_MIN_PAGE_SIZE)),
+		.load_addr = (void*) fm->l->l_addr,
+		.has_bumpers = dso_has_bumpers,
+		.bumper_start_addr = dso_has_bumpers
+				? (void*)(ROUND_UP(fm->l->l_addr + fm->vaddr_end, MIN_PAGE_SIZE))
+				: NULL
+	};
 	trap_one_executable_region_given_shdrs(
-		(unsigned char *)(uintptr_t) r->addr, limit,
+		(unsigned char *)(uintptr_t) r->addr, args.limit,
 		fm->filename,
 		/* is_writable already? if only if it has writable vperms */ prot_from_vperms(r->perms) & PROT_WRITE,
 		/* readable? */ 1, /* preserve_exec */ 0, // <-- no need to keep it x; for now, we know it's not in the ld.so
 		fm ? fm->shdrs : NULL, (fm && fm->ehdr) ? fm->ehdr->e_shnum : 0, fm ? fm->l->l_addr : 0,
-		/* set_trap */ set_default_trap, /*set_trap_arg*/ limit);
+		/* set_trap */ set_default_trap, /*set_trap_arg*/ &args);
 	/* Now we can make it really executable. XXX: here we always take away write permission;
 	 * if the user asked for a RWX mapping, we need to do something else here. */
 	mprotect((void*)(uintptr_t) r->addr, r->npages << LOG_MIN_PAGE_SIZE, PROT_READ | PROT_EXEC);

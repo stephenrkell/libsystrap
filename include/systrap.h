@@ -5,9 +5,18 @@
 #include <link.h>
 #include "systrap-asm.h"
 
-void trap_all_mappings(void);
+void trap_all_mappings(_Bool include_ld_so);
 void create_fake_vdso(ElfW(auxv_t) *auxv);
 typedef int set_trap_fn_t(unsigned char *addr, unsigned len, void *arg);
+
+struct set_default_trap_args
+{
+	unsigned char *limit;    /* buffer limit */
+	void *load_addr;         /* vaddr==0 addr for the containing object */
+	_Bool has_bumpers;       /* does this object have bumpers? */
+	void *bumper_start_addr; /* vaddr==MAX addr for the containing object; MAX is page-aligned */
+};
+
 int set_default_trap(unsigned char *addr, unsigned len, void *arg);
 void trap_one_executable_region(unsigned char *begin, unsigned char *end, const char *filename,
 	_Bool is_writable, _Bool is_readable, _Bool preserve_exec, set_trap_fn_t *set_trap, void *set_trap_arg);
@@ -19,12 +28,12 @@ void trap_one_executable_region_given_shdrs(unsigned char *begin,
 	ElfW(Shdr) *shdrs, unsigned nshdr, ElfW(Addr) laddr, set_trap_fn_t *set_trap, void *set_trap_arg);
 
 /* These functions are more for a private header, really... FIXME. */
-_Bool addr_is_in_ld_so(const void *pos);
+_Bool addr_is_in_ld_so(const void *pos, struct link_map *maybe_range_l);
 void walk_instructions(unsigned char *pos, unsigned char *end,
 	void (*cb)(unsigned char *pos, unsigned len, void *arg), void *arg);
 void replace_instruction_with(unsigned char *pos, unsigned len,
 		unsigned char const *replacement, unsigned replacement_len);
-void replace_syscall(unsigned char *pos, unsigned len, void *limit);
+void replace_syscall(unsigned char *pos, unsigned len, void *limit, ElfW(Addr) pos_vaddr, ElfW(Addr) max_vaddr, _Bool dso_has_bumpers);
 _Bool is_trap_bytes(const unsigned char *ins);
 
 /* really funky clients, e.g. a ld.so, might not run their own constructor, so ... */

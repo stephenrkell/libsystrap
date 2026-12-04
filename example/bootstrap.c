@@ -1087,9 +1087,11 @@ bootstrap_proto(mmap)
 			void *prebumper = mmap(prebumper_2gb_start, NBYTES_2GB, PROT_READ,
 				MAP_PRIVATE|MAP_NORESERVE|MAP_FIXED, bumper_fd_empty, 0);
 			if (prebumper == MAP_FAILED) abort();
+			register_lcall_bumper(prebumper_2gb_start, NBYTES_2GB);
 			void *postbumper = mmap(postbumper_2gb_start, NBYTES_2GB, PROT_READ,
 				MAP_PRIVATE|MAP_NORESERVE|MAP_FIXED, bumper_fd_empty, 0);
 			if (postbumper == MAP_FAILED) abort();
+			register_lcall_bumper(postbumper_2gb_start, NBYTES_2GB);
 
 			/* We remember a mapping to catch later not-so-fresh ELF requests;
 			 * we remembered the filename earlier. */

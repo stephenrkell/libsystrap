@@ -179,6 +179,7 @@ __asm__(".set __systrap_lcall_handler, 0x1f1f1f1f\n\
 
 int flipper_fd_selector __attribute__((visibility("hidden")));
 int flipper_fd_empty __attribute__((visibility("hidden")));
+int bumper_fd_selector __attribute__((visibility("hidden")));
 int bumper_fd_empty __attribute__((visibility("hidden")));
 
 static void install_syscall_lcall_handler(void)
@@ -204,6 +205,32 @@ static void install_syscall_lcall_handler(void)
 	memcpy((char*) 0x1f1f1f1f + SYSTRAP_LCALL_HANDLER_8BYTE_OFFSET, &tgt, 8);
 	/* turn off writeability */
 	mprotect((void*) 0x1f1f1000, 4096, PROT_READ|PROT_EXEC);
+}
+
+static int create_selector_fd(const char *name)
+{
+	int fd = memfd_create(name, MFD_CLOEXEC/*|MFD_HUGETLB*//*|MFD_HUGE_2MB*/);
+	if (fd == -1) warnx("memfd_create failed");
+	assert(fd != -1);
+	/* do it in superpages (TODO: restore this / figure out why HUGETLB doesn't work) */
+//#define LCALL_FLIPPER_MAPPING_UNIT MIN_HUGEPAGE_SIZE
+#define LCALL_FLIPPER_MAPPING_UNIT MIN_PAGE_SIZE
+	int ret = ftruncate(fd, LCALL_FLIPPER_MAPPING_UNIT);
+	if (ret != 0) warnx("ftruncate");
+	ssize_t written = 0;
+	short unsigned dummy;
+	ssize_t nread = read(fd, &dummy, 2);
+	assert(nread == 2); // reading works OK
+	off_t seekset = lseek(fd, 0, SEEK_SET);
+	assert(seekset == 0);
+	static char selbuf[2048];
+	wmemset((wchar_t *) selbuf, (wchar_t) 0x1f1f1f1fu, sizeof selbuf / sizeof (wchar_t));
+	for (unsigned n = 0; n < LCALL_FLIPPER_MAPPING_UNIT / sizeof selbuf; ++n)
+	{
+		written = write(fd, &selbuf[0], sizeof selbuf);
+		assert(written == sizeof selbuf);
+	}
+	return fd;
 }
 
 __attribute__((visibility("hidden")))
@@ -310,27 +337,8 @@ void install_lcall_flipper(void)
 	 * OK, trying the fancier solution
 	 */
 
-	flipper_fd_selector = memfd_create("lcall-flipper", MFD_CLOEXEC/*|MFD_HUGETLB*//*|MFD_HUGE_2MB*/);
-	if (flipper_fd_selector == -1) warnx("memfd_create failed");
-	assert(flipper_fd_selector != -1);
-	/* do it in superpages (TODO: restore this / figure out why HUGETLB doesn't work) */
-//#define LCALL_FLIPPER_MAPPING_UNIT MIN_HUGEPAGE_SIZE
-#define LCALL_FLIPPER_MAPPING_UNIT MIN_PAGE_SIZE
-	ret = ftruncate(flipper_fd_selector, LCALL_FLIPPER_MAPPING_UNIT);
-	if (ret != 0) warnx("ftruncate");
-	ssize_t written = 0;
-	short unsigned dummy;
-	ssize_t nread = read(flipper_fd_selector, &dummy, 2);
-	assert(nread == 2); // reading works OK
-	off_t seekset = lseek(flipper_fd_selector, 0, SEEK_SET);
-	assert(seekset == 0);
-	static char selbuf[2048];
-	wmemset((wchar_t *) selbuf, (wchar_t) 0x1f1f1f1fu, sizeof selbuf / sizeof (wchar_t));
-	for (unsigned n = 0; n < LCALL_FLIPPER_MAPPING_UNIT / sizeof selbuf; ++n)
-	{
-		written = write(flipper_fd_selector, &selbuf[0], sizeof selbuf);
-		assert(written == sizeof selbuf);
-	}
+	flipper_fd_selector = create_selector_fd("lcall-flipper");
+	bumper_fd_selector = create_selector_fd("lcall-bumper");
 #ifdef LCALL_FLIPPER_MAPPING_EAGER
 	/* HMM. We assume we can just trample over the whole first 4GB. HACK!
 	 * If we kept a bitmap of which pages we'd trampled on, it would have
@@ -373,6 +381,7 @@ void install_lcall_flipper(void)
 	flipper_fd_empty = memfd_create("lcall-flipper-unmapped", MFD_CLOEXEC/*|MFD_HUGETLB*//*|MFD_HUGE_2MB*/);
 	if (flipper_fd_empty == -1) warnx("memfd_create failed");
 	assert(flipper_fd_empty != -1);
+#endif /* 0 / userfaultfd */
 	/* For good measure, create one for the bumpers too. */
 	bumper_fd_empty = memfd_create("lcall-bumper-unmapped", MFD_CLOEXEC/*|MFD_HUGETLB*//*|MFD_HUGE_2MB*/);
 	if (bumper_fd_empty == -1) warnx("memfd_create failed");
@@ -381,7 +390,6 @@ void install_lcall_flipper(void)
 			PROT_READ /* writable just temporarily */,
 			MAP_PRIVATE|MAP_FIXED|MAP_NORESERVE, flipper_fd_empty, 0);
 	if (retaddr != (void*) MMAP_MIN) abort();
-#endif /* 0 / userfaultfd */
 
 	/* As traps in the flipper area come in, we handle them in the SIGBUS handler. */
 	install_sigbus_handler();
@@ -402,9 +410,33 @@ void install_lcall_flipper(void)
 	install_syscall_lcall_handler();
 }
 
-#ifndef LCALL_FLIPPER_MAPPING_EAGER
+#define MAX_LCALL_BUMPERS 256
+static struct lcall_bumper {
+	uintptr_t addr; // all bumpers are 2GB in size
+} lcall_bumpers[MAX_LCALL_BUMPERS];
+static unsigned n_lcall_bumpers;
+
+void register_lcall_bumper(void *start, size_t len)
+{
+	assert(len == 1ull<<31);
+	lcall_bumpers[n_lcall_bumpers++] = (struct lcall_bumper) {
+	    .addr = (uintptr_t) start
+	};
+}
+
 /* We use sigbus to fill in pages in the low 2GB with our
- * "flipper" pages used by %rax-relative lcalls. */
+ * "flipper" pages used by %rax-relative lcalls (if lazy) and with our
+ * "bumper"  pages used by %rip-relative lcalls. */
+
+static _Bool is_bumper_area(uintptr_t addr)
+{
+	for (unsigned i = 0; i < n_lcall_bumpers; ++i)
+	{
+		struct lcall_bumper *b = &lcall_bumpers[i];
+		if (addr >= b->addr && addr < b->addr + /*b->len*/ (1ull << 31)) return 1;
+	}
+	return 0;
+}
 
 __attribute__((visibility("hidden")))
 void handle_sigbus(int n, __asm_siginfo_t *info, void *ucontext)
@@ -414,16 +446,21 @@ void handle_sigbus(int n, __asm_siginfo_t *info, void *ucontext)
 
 	/* Is this a sigbus we care about? FIXME: very very sysdep. */
 	uintptr_t ip __attribute__((unused)) = p_frame->uc.uc_mcontext.MC_REG_IP;
-	if ((uintptr_t) info->si_addr >= LCALL_FLIPPER_AREA_LIMIT
-		|| (uintptr_t) info->si_addr < LCALL_FLIPPER_AREA_BASE)
+	uintptr_t trap_addr = (uintptr_t) info->si_addr;
+	_Bool is_bumper = 0;
+	if (!(
+	    (trap_addr >= LCALL_FLIPPER_AREA_BASE && trap_addr < LCALL_FLIPPER_AREA_LIMIT)
+	 || (is_bumper = is_bumper_area(trap_addr))
+	))
 	{
 		/* TODO: segue to normal sigbus path */ abort();
 	}
 	/* Currently it's a sigbus-generating void.
-	 * Map something over the top. What? The flipper page, for now. */
+	 * Map something over the top. What? The flipper or bumper page, for now. */
 	void *mapping_addr = (void*) ROUND_DOWN((uintptr_t) info->si_addr, MIN_PAGE_SIZE);
 	void *ret = raw_mmap((void*) mapping_addr,
-			MIN_PAGE_SIZE, PROT_READ, MAP_PRIVATE|MAP_FIXED, flipper_fd_selector, 0);
+			MIN_PAGE_SIZE, PROT_READ, MAP_PRIVATE|MAP_FIXED,
+			is_bumper ? bumper_fd_selector : flipper_fd_selector, 0);
 	if (ret != mapping_addr) abort();
 }
 
@@ -449,5 +486,3 @@ void *create_initial_low_stack(void)
 	return (void*) LOW_STACK_TOP;
 #endif
 }
-
-#endif

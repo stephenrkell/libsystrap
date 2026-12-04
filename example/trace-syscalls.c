@@ -69,7 +69,7 @@ FILE **p_err_stream __attribute__((visibility("hidden")));
 FILE *our_fake_stderr __attribute__((visibility("hidden"))); // will fdopen stderr if necessary
 
 /* FIXME: use a librunt API for doing this. */
-static int process_mapping_cb(struct maps_entry *ent, char *linebuf, void *arg)
+static int process_mapping_cb(struct maps_entry *ent, char *linebuf, void *include_ld_so)
 {
 	/* Skip ourselves, but remember our load address. */
 	void *expected_mapping_end = ROUND_UP_PTR_TO_PAGE((uintptr_t) &etext);
@@ -80,7 +80,8 @@ static int process_mapping_cb(struct maps_entry *ent, char *linebuf, void *arg)
 		return 0;
 	}
 
-	if (addr_is_in_ld_so((const void*) ent->first)) return 0;
+	struct link_map *range_l = get_highest_loaded_object_below((void*) ent->first);
+	if (!include_ld_so && addr_is_in_ld_so((const void*) ent->first, range_l)) return 0;
 
 	if (ent->x == 'x')
 	{
@@ -93,16 +94,24 @@ static int process_mapping_cb(struct maps_entry *ent, char *linebuf, void *arg)
 		 *
 		 * If we *are* the dynamic linker, this problem goes away, because
 		 * we never take away our own permissions (see above). */
+		struct set_default_trap_args args = (struct set_default_trap_args) {
+			.limit = (void*) ent->second,
+			.load_addr = (void*) range_l->l_addr,
+			.has_bumpers = 0, /* for now, never use bumpers in this eager mode, because we can't figure out where the upper bumper starts  */
+				// /* not the ld.so (above), so just check for executable */
+				// l->l_name[0] != '\0',
+			.bumper_start_addr = NULL
+		};
 		trap_one_executable_region((unsigned char *) ent->first, (unsigned char *) ent->second,
 			 ent->rest[0] ? ent->rest : NULL,
 			ent->w == 'w', ent->r == 'r',
-			/* preserve_exec */ addr_is_in_ld_so((const void*) ent->first), set_default_trap, NULL);
+			/* preserve_exec */ 0 /* ld.so handled above */, set_default_trap, &args);
 	}
 	
 	return 0; // keep going
 }
 
-void trap_all_mappings(void)
+void trap_all_mappings(_Bool include_ld_so)
 {
 	/* When we process mappings, we do mprotect()s, which can change the memory map, 
 	 * including removing/adding lines. So there's a race condition unless we eagerly
@@ -124,7 +133,8 @@ void trap_all_mappings(void)
 		struct maps_entry entry;
 		for (int i = 0; i < nlines_read; ++i)
 		{
-			int ret = process_one_maps_line(lines[i], &entry, process_mapping_cb, NULL);
+			int ret = process_one_maps_line(lines[i], &entry, process_mapping_cb,
+				include_ld_so ? (void*)-1 : (void*)0);
 			if (ret) break;
 		}
 
@@ -249,7 +259,13 @@ void start_tracing(ElfW(auxv_t) *p_auxv_start, _Bool apply_replacements, void *a
 	install_sigsegv_handler();
 	//trap_ldso_text();
 	// at this stage, the only mappings we've made are the ld.so's and ours, so this works
-	trap_all_mappings(); // XXX: use this to trap the fake vdso too; have just "copy_vdso(...)"?
+	trap_all_mappings(
+#ifdef CHAIN_LOADER
+			/* include ld.so? */ 1
+#else
+			/* include ld.so? */ 0
+#endif
+			); // XXX: use this to trap the fake vdso too; have just "copy_vdso(...)"?
 	// or to do it more precisely, how do we get the inferior text segment?
 	// we need an extra arg threaded through...
 #if 0
