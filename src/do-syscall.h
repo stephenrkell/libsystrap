@@ -304,6 +304,8 @@ do_generic_syscall_and_fixup(struct generic_syscall *gsp)
 	}
 	else if (gsp->syscall_number == __NR_clone && gsp->args[1] /* newstack */ == 0)
 	{ gsp->args[0] &= ~(unsigned long) CLONE_VM; }
+	/* FIXME: clone3 with CLONE_VM and no stack is still run on our stack; to fix it
+	 * we would copy its clone_args (the program's may be read-only) without CLONE_VM. */
 #endif
 	switch (is_special_syscall(gsp))
 	{
