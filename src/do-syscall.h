@@ -216,6 +216,12 @@ enum special_syscall
 #ifndef __NR_clone3
 #define __NR_clone3 SYS_clone3
 #endif
+#ifndef CLONE_VM
+#define CLONE_VM 0x100
+#endif
+#ifndef CLONE_VFORK
+#define CLONE_VFORK 0x4000
+#endif
 typedef unsigned long long u64;
 // from the man page
 struct clone_args {
@@ -286,6 +292,19 @@ __attribute__((always_inline,gnu_inline))
 do_generic_syscall_and_fixup(struct generic_syscall *gsp)
 {
 	long ret;
+#ifdef __linux__
+	/* A vfork child runs on our stack: its own trapped syscalls overwrite the
+	 * sigframe and frames the parent resumes from. So give it a copy of memory
+	 * (vfork may be a fork) but keep the parent waiting until it execs or exits. */
+	if (gsp->syscall_number == __NR_vfork)
+	{
+		gsp->syscall_number = __NR_clone;
+		gsp->args[0] = CLONE_VFORK | SIGCHLD;
+		gsp->args[1] = gsp->args[2] = gsp->args[3] = gsp->args[4] = 0;
+	}
+	else if (gsp->syscall_number == __NR_clone && gsp->args[1] /* newstack */ == 0)
+	{ gsp->args[0] &= ~(unsigned long) CLONE_VM; }
+#endif
 	switch (is_special_syscall(gsp))
 	{
 		case NOT_SPECIAL:
