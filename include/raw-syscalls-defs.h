@@ -21,6 +21,7 @@ int raw_getpid(void) __attribute__((noinline));
 int raw_gettid(void) __attribute__((noinline));
 int raw_kill(pid_t pid, int sig) __attribute__((noinline));
 int raw_read(int fd, void *buf, size_t count) __attribute__((noinline));
+int raw_getdents64(int fd, void *buf, size_t count) __attribute__((noinline));
 ssize_t raw_write(int fd, const void *buf,
 		size_t count) __attribute__((noinline));
 int raw_close(int fd) __attribute__((noinline));

@@ -37,13 +37,78 @@ unsigned sysinfo_sysenter_offset __attribute__((visibility("hidden")));
 void *fake_sysinfo __attribute__((visibility("hidden")));
 
 unsigned long long __systrap_unblockable_signals = 1ull << (SIGILL - 1);
+struct kernel_sigaction { void *handler; unsigned long flags; void *restorer; unsigned long long mask; };
+#if defined(__x86_64__) && !defined(__NR_epoll_pwait2)
+#define __NR_epoll_pwait2 441
+#endif
+
+static _Bool other_thread_blocks(unsigned long long bits, int *p_tid)
+{
+	char buf[4096];
+	char path[64] = "/proc/self/task/";
+	int self = raw_gettid();
+	int dfd = raw_open("/proc/self/task", O_RDONLY|O_DIRECTORY, 0);
+	if (dfd < 0) return 0;
+	_Bool found = 0;
+	long int n;
+	while (!found && (n = raw_getdents64(dfd, buf, sizeof buf)) > 0)
+	{
+		for (long int off = 0; !found && off < n; off += *(unsigned short *) (buf + off + 16))
+		{
+			const char *name = buf + off + 19;
+			int tid = 0;
+			for (const char *c = name; *c >= '0' && *c <= '9'; ++c) tid = 10 * tid + (*c - '0');
+			if (!tid || tid == self) continue;
+			char *end = path + 16;
+			for (const char *c = name; *c; ++c) *end++ = *c;
+			strcpy(end, "/status");
+			char st[2048];
+			int fd = raw_open(path, O_RDONLY, 0);
+			if (fd < 0) continue;
+			int len = raw_read(fd, st, sizeof st - 1);
+			raw_close(fd);
+			st[len > 0 ? len : 0] = '\0';
+			char *blk = strstr(st, "SigBlk:");
+			if (!blk) continue;
+			unsigned long long mask = 0;
+			for (blk += 7; *blk == '\t' || *blk == ' '; ++blk);
+			for (; (*blk >= '0' && *blk <= '9') || (*blk >= 'a' && *blk <= 'f'); ++blk)
+				mask = (mask << 4) | (*blk <= '9' ? *blk - '0' : *blk - 'a' + 10);
+			if (mask & bits) { found = 1; *p_tid = tid; }
+		}
+	}
+	raw_close(dfd);
+	return found;
+}
+
+/* Make these signals unblockable from now on, and clear them from what already
+ * blocks them: installed actions' masks and this thread's mask. Other threads'
+ * masks cannot be changed from here, so we only warn about them. */
+void __systrap_add_unblockable(unsigned long long bits)
+{
+	__systrap_unblockable_signals |= bits;
+	for (int sig = 1; sig <= 64; ++sig)
+	{
+		struct kernel_sigaction act = { 0 };
+		if (sig == SIGKILL || sig == SIGSTOP) continue;
+		if (raw_rt_sigaction(sig, NULL, (struct __asm_sigaction *) &act) != 0
+				|| !(act.mask & bits)) continue;
+		act.mask &= ~bits;
+		raw_rt_sigaction(sig, (struct __asm_sigaction *) &act, NULL);
+	}
+	raw_rt_sigprocmask(SIG_UNBLOCK, &bits, NULL);
+	int tid;
+	if (other_thread_blocks(bits, &tid)) debug_printf(0, "libsystrap: thread %d, started before "
+		"us, blocks signals we need (%llx); a trap or fault there will kill the process. "
+		"Start threads after initialisation, or have them unblock those signals\n", tid, bits);
+}
 
 /* A signal mask the program asks the kernel to apply must never block SIGILL
  * (or other unblockable signals): a trap taken while it is blocked kills us.
  * Point the call at copies, in our caller's frame, with those bits clear. */
 struct unblockable_copies
 {
-	struct { void *handler; unsigned long flags; void *restorer; unsigned long long mask; } act;
+	struct kernel_sigaction act;
 	unsigned long long mask;
 	struct { const unsigned long long *mask; unsigned long size; } pselect_arg;
 };
@@ -66,7 +131,14 @@ static void clear_unblockable(struct generic_syscall *gsp, struct unblockable_co
 		case __NR_epoll_pwait2:
 #endif
 			p_mask = &gsp->args[4]; size = gsp->args[5]; break;
+#ifdef __x86_64__
+		case __NR_rt_sigreturn: /* the mask a handler returns to may have been edited */
+			((struct __asm_ucontext *) gsp->saved_context->uc.uc_mcontext.MC_REG_SP)->uc_sigmask
+				&= ~__systrap_unblockable_signals;
+			return;
+#endif
 		case __NR_pselect6:
+		case __NR_io_pgetevents:
 			if (!gsp->args[5]) return;
 			c->pselect_arg = *(__typeof__(c->pselect_arg) *) gsp->args[5];
 			gsp->args[5] = (long int) &c->pselect_arg;
