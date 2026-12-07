@@ -36,6 +36,48 @@ unsigned sysinfo_sysenter_offset __attribute__((visibility("hidden")));
 #endif
 void *fake_sysinfo __attribute__((visibility("hidden")));
 
+unsigned long long __systrap_unblockable_signals = 1ull << (SIGILL - 1);
+
+/* A signal mask the program asks the kernel to apply must never block SIGILL
+ * (or other unblockable signals): a trap taken while it is blocked kills us.
+ * Point the call at copies, in our caller's frame, with those bits clear. */
+struct unblockable_copies
+{
+	struct { void *handler; unsigned long flags; void *restorer; unsigned long long mask; } act;
+	unsigned long long mask;
+	struct { const unsigned long long *mask; unsigned long size; } pselect_arg;
+};
+static void clear_unblockable(struct generic_syscall *gsp, struct unblockable_copies *c)
+{
+	long int *p_mask;
+	long int size;
+	switch (gsp->syscall_number)
+	{
+		case __NR_rt_sigaction:
+			if (!gsp->args[1] || gsp->args[3] != sizeof c->mask) return;
+			c->act = *(__typeof__(c->act) *) gsp->args[1];
+			c->act.mask &= ~__systrap_unblockable_signals;
+			gsp->args[1] = (long int) &c->act;
+			return;
+		case __NR_rt_sigsuspend: p_mask = &gsp->args[0]; size = gsp->args[1]; break;
+		case __NR_ppoll: p_mask = &gsp->args[3]; size = gsp->args[4]; break;
+		case __NR_epoll_pwait:
+#ifdef __NR_epoll_pwait2
+		case __NR_epoll_pwait2:
+#endif
+			p_mask = &gsp->args[4]; size = gsp->args[5]; break;
+		case __NR_pselect6:
+			if (!gsp->args[5]) return;
+			c->pselect_arg = *(__typeof__(c->pselect_arg) *) gsp->args[5];
+			gsp->args[5] = (long int) &c->pselect_arg;
+			p_mask = (long int *) &c->pselect_arg.mask; size = c->pselect_arg.size; break;
+		default: return;
+	}
+	if (!*p_mask || size != sizeof c->mask) return;
+	c->mask = *(const unsigned long long *) *p_mask & ~__systrap_unblockable_signals;
+	*p_mask = (long int) &c->mask;
+}
+
 /* We may or may not have syscall names linked in.
  * This is just to avoid a dependency on our syscall interface spec.  */
 extern const char *syscall_names[SYSCALL_MAX + 1] __attribute__((weak));
@@ -193,6 +235,8 @@ void handle_sigill(int n)
 	 * if this bites. Support for a replacement clone() seems to be the issue...
 	 * more below.
 	 */
+	struct unblockable_copies copies;
+	clear_unblockable(&gsp, &copies);
 	if (__systrap_pre_handling) __systrap_pre_handling(&gsp);
 	long ret;
 	if (replaced_syscalls[gsp.syscall_number])

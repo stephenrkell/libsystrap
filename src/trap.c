@@ -463,6 +463,10 @@ void install_sigill_handler(void)
 #endif
 	(SIGILL, &action, &oldaction);
 	if (ret != 0) abort();
+	/* We may have been started with SIGILL blocked; the first trap would kill us. */
+	unsigned long long sigill_bit = 1ull << (SIGILL - 1);
+	ret = raw_rt_sigprocmask(SIG_UNBLOCK, &sigill_bit, NULL);
+	if (ret != 0) abort();
 	return;
 }
 

@@ -3,6 +3,8 @@
 
 extern int systrap_debug_level __attribute__((visibility("hidden")));
 extern _Bool is_ud2(const unsigned char *ins) __attribute__((visibility("hidden")));
+int raw_rt_sigprocmask(int how, const unsigned long long *set,
+		     unsigned long long *oldset) __attribute__((noinline,visibility("hidden")));
 
 #ifdef SYSTRAP_DEFINE_FILE
 struct _IO_FILE;

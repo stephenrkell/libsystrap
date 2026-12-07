@@ -114,6 +114,13 @@ int __attribute__((noinline)) raw_rt_sigaction(int signum, const struct __asm_si
 	return do_syscall4(&gs);
 }
 
+int __attribute__((noinline,visibility("hidden"))) raw_rt_sigprocmask(int how, const unsigned long long *set,
+		     unsigned long long *oldset)
+{
+	struct generic_syscall gs = MKGS4(SYS_rt_sigprocmask, how, set, oldset, sizeof (unsigned long long));
+	return do_syscall4(&gs);
+}
+
 #ifdef __i386__
 int __attribute__((noinline)) raw_sigaction(int signum, const struct __asm_sigaction *act,
 		     struct __asm_sigaction *oldact)
