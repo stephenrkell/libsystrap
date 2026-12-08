@@ -16,7 +16,7 @@
 #define SYSCALL_CLOBBER_LIST(nargs) \
 	ANY_SYSCALL_CLOBBER_LIST  \
 	SYSCALL_CLOBBERS(nargs) \
-	"cc" /*, "memory" */
+	"cc", "memory"
 #define DO_SYSCALL_CLOBBER_LIST(nargs) \
     DO_SYSCALL_EXTRA_CLOBBERS  SYSCALL_CLOBBER_LIST(nargs)
 
@@ -192,7 +192,7 @@
 #define SYSCALL_CLOBBER_LIST(nargs) \
 	ANY_SYSCALL_CLOBBER_LIST  \
 	SYSCALL_CLOBBERS(nargs) \
-	"cc" /*, "memory" */
+	"cc", "memory"
 
 #define DO_SYSCALL_EXTRA_CLOBBERS  /* no extra clobbers on i386 */
 
