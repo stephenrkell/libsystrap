@@ -36,6 +36,130 @@ unsigned sysinfo_sysenter_offset __attribute__((visibility("hidden")));
 #endif
 void *fake_sysinfo __attribute__((visibility("hidden")));
 
+unsigned long long __systrap_unblockable_signals = 1ull << (SIGILL - 1);
+struct kernel_sigaction { void *handler; unsigned long flags; void *restorer; unsigned long long mask; };
+#if defined(__x86_64__) && !defined(__NR_epoll_pwait2)
+#define __NR_epoll_pwait2 441
+#endif
+
+static _Bool other_thread_blocks(unsigned long long bits, int *p_tid)
+{
+	char buf[4096];
+	char path[64] = "/proc/self/task/";
+	int self = raw_gettid();
+	int dfd = raw_open("/proc/self/task", O_RDONLY|O_DIRECTORY, 0);
+	if (dfd < 0) return 0;
+	_Bool found = 0;
+	long int n;
+	while (!found && (n = raw_getdents64(dfd, buf, sizeof buf)) > 0)
+	{
+		for (long int off = 0; !found && off < n; off += *(unsigned short *) (buf + off + 16))
+		{
+			const char *name = buf + off + 19;
+			int tid = 0;
+			for (const char *c = name; *c >= '0' && *c <= '9'; ++c) tid = 10 * tid + (*c - '0');
+			if (!tid || tid == self) continue;
+			char *end = path + 16;
+			for (const char *c = name; *c; ++c) *end++ = *c;
+			strcpy(end, "/status");
+			char st[2048], *blk = NULL;
+			int fd = raw_open(path, O_RDONLY, 0);
+			if (fd < 0) continue;
+			/* read until the whole SigBlk line is in: a long Groups line can push it far */
+			int have = 0, len;
+			while ((len = raw_read(fd, st + have, sizeof st - 1 - have)) > 0)
+			{
+				have += len; st[have] = '\0';
+				if ((blk = strstr(st, "SigBlk:")) && strchr(blk, '\n')) break;
+				blk = NULL;
+				char *nl = strrchr(st, '\n'); /* keep only the last, unfinished line */
+				int keep = nl ? st + have - (nl + 1) : (have < (int) sizeof st - 1 ? have : 0);
+				memmove(st, st + have - keep, keep); have = keep;
+			}
+			raw_close(fd);
+			if (!blk) continue;
+			unsigned long long mask = 0;
+			for (blk += 7; *blk == '\t' || *blk == ' '; ++blk);
+			for (; (*blk >= '0' && *blk <= '9') || (*blk >= 'a' && *blk <= 'f'); ++blk)
+				mask = (mask << 4) | (*blk <= '9' ? *blk - '0' : *blk - 'a' + 10);
+			if (mask & bits) { found = 1; *p_tid = tid; }
+		}
+	}
+	raw_close(dfd);
+	return found;
+}
+
+/* Make these signals unblockable from now on, and clear them from what already
+ * blocks them: installed actions' masks and this thread's mask. Other threads'
+ * masks cannot be changed from here, so we only warn about them. */
+void __systrap_add_unblockable(unsigned long long bits)
+{
+	__systrap_unblockable_signals |= bits;
+	for (int sig = 1; sig <= 64; ++sig)
+	{
+		struct kernel_sigaction act = { 0 };
+		if (sig == SIGKILL || sig == SIGSTOP) continue;
+		/* SIG_DFL and SIG_IGN run no handler, and re-installing them can discard
+		 * pending signals. FIXME: a sigaction racing from another thread is lost. */
+		if (raw_rt_sigaction(sig, NULL, (struct __asm_sigaction *) &act) != 0 || !(act.mask & bits)
+				|| act.handler == (void *) 0 || act.handler == (void *) 1) continue;
+		act.mask &= ~bits;
+		raw_rt_sigaction(sig, (struct __asm_sigaction *) &act, NULL);
+	}
+	raw_rt_sigprocmask(SIG_UNBLOCK, &bits, NULL);
+	int tid;
+	if (other_thread_blocks(bits, &tid)) debug_printf(0, "libsystrap: thread %d, started before "
+		"us, blocks signals we need (%llx); a trap or fault there will kill the process. "
+		"Start threads after initialisation, or have them unblock those signals\n", tid, bits);
+}
+
+/* A signal mask the program asks the kernel to apply must never block SIGILL
+ * (or other unblockable signals): a trap taken while it is blocked kills us.
+ * Point the call at copies, in our caller's frame, with those bits clear. */
+struct unblockable_copies
+{
+	struct kernel_sigaction act;
+	unsigned long long mask;
+	struct { const unsigned long long *mask; unsigned long size; } pselect_arg;
+};
+static void clear_unblockable(struct generic_syscall *gsp, struct unblockable_copies *c)
+{
+	long int *p_mask;
+	long int size;
+	switch (gsp->syscall_number)
+	{
+		case __NR_rt_sigaction:
+			if (!gsp->args[1] || gsp->args[3] != sizeof c->mask) return;
+			c->act = *(__typeof__(c->act) *) gsp->args[1];
+			c->act.mask &= ~__systrap_unblockable_signals;
+			gsp->args[1] = (long int) &c->act;
+			return;
+		case __NR_rt_sigsuspend: p_mask = &gsp->args[0]; size = gsp->args[1]; break;
+		case __NR_ppoll: p_mask = &gsp->args[3]; size = gsp->args[4]; break;
+		case __NR_epoll_pwait:
+#ifdef __NR_epoll_pwait2
+		case __NR_epoll_pwait2:
+#endif
+			p_mask = &gsp->args[4]; size = gsp->args[5]; break;
+#ifdef __x86_64__
+		case __NR_rt_sigreturn: /* the mask a handler returns to may have been edited */
+			((struct __asm_ucontext *) gsp->saved_context->uc.uc_mcontext.MC_REG_SP)->uc_sigmask
+				&= ~__systrap_unblockable_signals;
+			return;
+#endif
+		case __NR_pselect6:
+		case __NR_io_pgetevents:
+			if (!gsp->args[5]) return;
+			c->pselect_arg = *(__typeof__(c->pselect_arg) *) gsp->args[5];
+			gsp->args[5] = (long int) &c->pselect_arg;
+			p_mask = (long int *) &c->pselect_arg.mask; size = c->pselect_arg.size; break;
+		default: return;
+	}
+	if (!*p_mask || size != sizeof c->mask) return;
+	c->mask = *(const unsigned long long *) *p_mask & ~__systrap_unblockable_signals;
+	*p_mask = (long int) &c->mask;
+}
+
 /* We may or may not have syscall names linked in.
  * This is just to avoid a dependency on our syscall interface spec.  */
 extern const char *syscall_names[SYSCALL_MAX + 1] __attribute__((weak));
@@ -193,6 +317,8 @@ void handle_sigill(int n)
 	 * if this bites. Support for a replacement clone() seems to be the issue...
 	 * more below.
 	 */
+	struct unblockable_copies copies;
+	clear_unblockable(&gsp, &copies);
 	if (__systrap_pre_handling) __systrap_pre_handling(&gsp);
 	long ret;
 	if (replaced_syscalls[gsp.syscall_number])

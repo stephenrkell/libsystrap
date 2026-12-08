@@ -74,6 +74,12 @@ int __attribute__((noinline)) raw_read(int fd, void *buf, size_t count)
 	return do_syscall3(&gs);
 }
 
+int __attribute__((noinline)) raw_getdents64(int fd, void *buf, size_t count)
+{
+	struct generic_syscall gs = MKGS3(SYS_getdents64, fd, buf, count);
+	return do_syscall3(&gs);
+}
+
 int __attribute__((noinline)) raw_close(int fd)
 {
 	struct generic_syscall gs = MKGS1(SYS_close, fd);
@@ -110,7 +116,14 @@ int __attribute__((noinline)) raw_rt_sigaction(int signum, const struct __asm_si
 		     struct __asm_sigaction *oldact)
 {
 	/* This one is slightly different because it gets an extra argument */
-	struct generic_syscall gs = MKGS4(SYS_rt_sigaction, signum, act, oldact, sizeof (__asm_sigset_t));
+	struct generic_syscall gs = MKGS4(SYS_rt_sigaction, signum, act, oldact, sizeof (unsigned long long));
+	return do_syscall4(&gs);
+}
+
+int __attribute__((noinline,visibility("hidden"))) raw_rt_sigprocmask(int how, const unsigned long long *set,
+		     unsigned long long *oldset)
+{
+	struct generic_syscall gs = MKGS4(SYS_rt_sigprocmask, how, set, oldset, sizeof (unsigned long long));
 	return do_syscall4(&gs);
 }
 

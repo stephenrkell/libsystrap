@@ -463,6 +463,9 @@ void install_sigill_handler(void)
 #endif
 	(SIGILL, &action, &oldaction);
 	if (ret != 0) abort();
+	/* Actions installed before us, or our own mask, may block SIGILL;
+	 * the first trap would kill us. */
+	__systrap_add_unblockable(1ull << (SIGILL - 1));
 	return;
 }
 

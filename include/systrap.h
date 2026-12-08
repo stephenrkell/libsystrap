@@ -56,6 +56,10 @@ typedef long /*(__attribute__((noreturn))*/ syscall_replacement/*)*/(
 );
 
 extern syscall_replacement *replaced_syscalls[SYSCALL_MAX];
+/* Signals the program may not block (bit n-1 for signal n); SIGILL always.
+ * A client that relies on another synchronous signal adds it here. */
+extern unsigned long long __systrap_unblockable_signals;
+void __systrap_add_unblockable(unsigned long long bits);
 
 extern void (*__systrap_pre_handling)(struct generic_syscall *gsp);
 extern void (*__systrap_post_handling)(struct generic_syscall *gsp, long int ret);
