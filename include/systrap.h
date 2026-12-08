@@ -60,4 +60,8 @@ extern syscall_replacement *replaced_syscalls[SYSCALL_MAX];
 extern void (*__systrap_pre_handling)(struct generic_syscall *gsp);
 extern void (*__systrap_post_handling)(struct generic_syscall *gsp, long int ret);
 
+/* If set, a clone child resumes by a direct rt_sigreturn, not by
+ * returning through our signal handler on its new stack. x86-64 only. */
+extern int __systrap_clone_child_direct_sigreturn;
+
 #endif
