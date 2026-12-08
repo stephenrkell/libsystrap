@@ -29,6 +29,8 @@ void __assert_fail() __attribute__((noreturn));
 
 extern uintptr_t our_load_address;
 
+extern __thread struct ibcs_sigframe *__systrap_current_frame;
+
 /* FIX_STACK_ALIGNMENT is in raw-syscalls-impl.h, included above */
 #define PERFORM_SYSCALL	 \
 	  FIX_STACK_ALIGNMENT "  \n\
@@ -294,6 +296,7 @@ do_generic_syscall_and_fixup(struct generic_syscall *gsp)
 				trap_len(&gsp->saved_context->uc.uc_mcontext), NULL);
 			break;
 		case SPECIAL_SYSCALL_SIGRETURN:
+			__systrap_current_frame = (struct ibcs_sigframe *) 0; /* we won't reach handle_sigill's out: */
 			do_sigreturn(gsp, gsp->saved_context->uc.uc_mcontext.MC_REG_SP);
 			break; // never hit -- sigreturn never returns.
 			/* There is nothing to fix up: either the old signal frame is torn down
@@ -301,6 +304,7 @@ do_generic_syscall_and_fixup(struct generic_syscall *gsp)
 #ifdef __linux__
 		case SPECIAL_SYSCALL_CLONE_NEWSTACK:
 			ret = do_clone(gsp);
+			if (ret == 0) __systrap_current_frame = (struct ibcs_sigframe *) 0; /* a new thread is not in a syscall */
 			// FIXME: can we do this fixup before the clone, but
 			// after the stack copy? We just fix up the copied context
 			// on the stack, speculatively. Might be cleaner and fit with our
@@ -315,6 +319,7 @@ do_generic_syscall_and_fixup(struct generic_syscall *gsp)
 			break;
 		case SPECIAL_SYSCALL_CLONE3_NEWSTACK:
 			ret = do_clone3(gsp);
+			if (ret == 0) __systrap_current_frame = (struct ibcs_sigframe *) 0;
 			fixup_sigframe_for_return(gsp->saved_context, ret,
 				trap_len(&gsp->saved_context->uc.uc_mcontext),
 				/* new_sp: we have a new sp only if we're the child.
