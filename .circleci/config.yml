@@ -1,4 +1,4 @@
-version: 2.0
+version: 2.1
 jobs:
   build:
     docker:
@@ -33,8 +33,6 @@ jobs:
           root: /root
           paths: project
   test:
-    requires:
-      - build
     docker:
       - image: ubuntu:20.04
     steps:
@@ -55,7 +53,6 @@ jobs:
           # CircleCI Docker doesn't support sigaction() on 32-bit x86?!!?
 
 workflows:
-  version: 2
   default:
     jobs:
       - build
