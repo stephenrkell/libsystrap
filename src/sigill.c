@@ -42,15 +42,21 @@ extern const char *syscall_names[SYSCALL_MAX + 1] __attribute__((weak));
 void handle_sigill(int n) __attribute__((visibility("hidden")));
 void handle_sigill(int n)
 {
-	/* FIXME: CHECK whether this is one of our trap sites!
-	 * If it isn't, and if the user has their own sigill handler
-	 * (which we stashed somewhere rather than actually allowing
-	 * to be installed) we need to tail-call that. For now, we
-	 * just do a quick check whether we came from a ud2, and if
-	 * not, abort. */
+	/* Is this one of our trap sites? If not, and the client has its own
+	 * SIGILL handler, call that; any context changes it makes take effect
+	 * when we return. Otherwise, abort. */
 	unsigned long *frame_base = __builtin_frame_address(0);
 	struct ibcs_sigframe *p_frame = (struct ibcs_sigframe *) (frame_base + 1);
-	if (!is_ud2((void*) p_frame->uc.uc_mcontext.MC_REG_IP)) raw_exit(128 + SIGABRT);
+	void *trap_ip = (void*) p_frame->uc.uc_mcontext.MC_REG_IP;
+	if (!is_ud2(trap_ip) || !__systrap_is_trap_site(trap_ip))
+	{
+		if (__systrap_chained_sigill_handler)
+		{
+			__systrap_chained_sigill_handler(SIGILL, &p_frame->info, &p_frame->uc);
+			return;
+		}
+		raw_exit(128 + SIGABRT);
+	}
 #if defined(__i386__)
 	unsigned char *tls;
 	__asm__("mov %%gs:0x0,%0" : "=r"(tls));
