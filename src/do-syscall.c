@@ -19,6 +19,7 @@ void __attribute__((visibility("protected")))
 #define SYSCALL_MAX 1023
 #endif
 syscall_replacement *replaced_syscalls[SYSCALL_MAX] = { NULL };
+int __systrap_clone_child_direct_sigreturn;
 
 void *generic_syscall_get_ip(struct generic_syscall *gsp)
 {

@@ -28,6 +28,7 @@ extern int debug_level;
 void __assert_fail() __attribute__((noreturn));
 
 extern uintptr_t our_load_address;
+extern int __systrap_clone_child_direct_sigreturn;
 
 /* FIX_STACK_ALIGNMENT is in raw-syscalls-impl.h, included above */
 #define PERFORM_SYSCALL	 \
@@ -281,6 +282,21 @@ __attribute__((always_inline,gnu_inline))
 do_clone3(struct generic_syscall *gsp);
 #endif
 
+#if defined(__linux__) && defined(__x86_64__)
+/* Resume a clone child by rt_sigreturn straight from its copy of the sigframe,
+ * rather than by unwinding handle_sigill's frame on the new stack. */
+extern inline void
+__attribute__((always_inline,gnu_inline,noreturn))
+clone_child_sigreturn(struct generic_syscall *gsp)
+{
+	__asm__ volatile ("mov %0, %%rsp\n"  /* the kernel finds the frame at rsp - 8 */
+	                  "mov $"stringifx(__NR_rt_sigreturn)", %%rax\n"
+	                  stringifx(SYSCALL_INSTR) "\n"
+	                  : : "r"((void*) &gsp->saved_context->uc) : "memory");
+	__builtin_unreachable();
+}
+#endif
+
 extern inline long
 __attribute__((always_inline,gnu_inline))
 do_generic_syscall_and_fixup(struct generic_syscall *gsp)
@@ -312,6 +328,9 @@ do_generic_syscall_and_fixup(struct generic_syscall *gsp)
 				 * We can detect that using ret_op i.e. clone()'s return value. */
 				(ret == 0) ? (void*) (gsp->args[1] /* see fake_arg1 comment in do_clone()  */)
 					: NULL);
+#ifdef __x86_64__
+			if (ret == 0 && __systrap_clone_child_direct_sigreturn) clone_child_sigreturn(gsp);
+#endif
 			break;
 		case SPECIAL_SYSCALL_CLONE3_NEWSTACK:
 			ret = do_clone3(gsp);
@@ -325,6 +344,18 @@ do_generic_syscall_and_fixup(struct generic_syscall *gsp)
 					   (uintptr_t)(((struct clone_args *) gsp->args[0])->stack)
 					 + (uintptr_t)(((struct clone_args *) gsp->args[0])->stack_size)
 				): NULL);
+#ifdef __x86_64__
+			if (ret == 0 && __systrap_clone_child_direct_sigreturn)
+			{
+				/* The clone_args may be on the parent's stack, which it is already
+				 * reusing, so the sp just computed from it is not reliable. Resume on
+				 * our own (new) stack instead, 16-byte aligned. */
+				uintptr_t sp;
+				__asm__ volatile ("mov %%rsp, %0" : "=r"(sp));
+				gsp->saved_context->uc.uc_mcontext.MC_REG_SP = sp & ~(uintptr_t) 0xf;
+				clone_child_sigreturn(gsp);
+			}
+#endif
 			break;
 #endif
 		default:
