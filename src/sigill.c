@@ -39,6 +39,22 @@ void *fake_sysinfo __attribute__((visibility("hidden")));
 /* We may or may not have syscall names linked in.
  * This is just to avoid a dependency on our syscall interface spec.  */
 extern const char *syscall_names[SYSCALL_MAX + 1] __attribute__((weak));
+
+/* The application sigframe of the syscall this thread is emulating, or null.
+ * Lets another runtime (e.g. a GC) see that a thread is parked in a trapped
+ * syscall and take its registers from there, not by unwinding through us. */
+__thread struct ibcs_sigframe *__systrap_current_frame __attribute__((visibility("default")));
+void *__systrap_saved_sp_internal(void)
+{
+	struct ibcs_sigframe *f = __systrap_current_frame;
+	return f ? (void*) f->uc.uc_mcontext.MC_REG_SP : (void*) 0;
+}
+void *__systrap_saved_ip_internal(void)
+{
+	struct ibcs_sigframe *f = __systrap_current_frame;
+	return f ? (void*) f->uc.uc_mcontext.MC_REG_IP : (void*) 0;
+}
+
 void handle_sigill(int n) __attribute__((visibility("hidden")));
 void handle_sigill(int n)
 {
@@ -162,6 +178,9 @@ void handle_sigill(int n)
 		}
 	};
 
+	struct ibcs_sigframe *outer_frame = __systrap_current_frame; /* we may be nested */
+	__systrap_current_frame = p_frame;
+
 	/* If the syscall does not have a replacement installed, we follow a generic
 	 * emulation path.
 	 *
@@ -228,6 +247,7 @@ void handle_sigill(int n)
 	}
 	if (__systrap_post_handling) __systrap_post_handling(&gsp, ret);
 out:
+	__systrap_current_frame = outer_frame;
 	_handle_sigill_debug_printf(1, "Resuming from instruction at %p\n", p_frame->uc.uc_mcontext.MC_REG_IP);
 #if defined(__i386__)
 	*(void**)(tls+16) = saved_sysinfo;
