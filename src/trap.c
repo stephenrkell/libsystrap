@@ -52,6 +52,44 @@
  * we allow them to set a test trap. */
 void *__libsystrap_ignore_ud2_addr;
 
+void (*__systrap_chained_sigill_handler)(int, void *, void *);
+void __systrap_set_sigill_handler(void (*handler)(int, void *, void *))
+{ __systrap_chained_sigill_handler = handler; }
+void (*__systrap_get_sigill_handler(void))(int, void *, void *)
+{ return __systrap_chained_sigill_handler; }
+
+/* The ud2s we planted, so that a client's own ud2s can be told apart.
+ * An open-addressed hash set, never shrunk, so lookup is signal-safe.
+ * FIXME: could instead come from an offline list of trap sites. */
+#define TRAP_SITES_LOG2 17
+static uintptr_t *trap_sites;
+static unsigned long ntrap_sites;
+static unsigned long trap_site_slot(uintptr_t a)
+{ return ((a >> 1) * 0x9E3779B97F4A7C15ull) >> (64 - TRAP_SITES_LOG2); }
+static void record_trap_site(const void *pos)
+{
+	if (!trap_sites)
+	{
+		void *m = raw_mmap(NULL, sizeof (uintptr_t) << TRAP_SITES_LOG2,
+			PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+		if (MMAP_RETURN_IS_ERROR(m)) abort();
+		trap_sites = m;
+	}
+	unsigned long i = trap_site_slot((uintptr_t) pos);
+	for (; trap_sites[i]; i = (i + 1) & ((1ul << TRAP_SITES_LOG2) - 1))
+	{ if (trap_sites[i] == (uintptr_t) pos) return; }
+	trap_sites[i] = (uintptr_t) pos;
+	if (++ntrap_sites >= (3ul << TRAP_SITES_LOG2) / 4) abort();
+}
+_Bool __systrap_is_trap_site(const void *pos)
+{
+	if (!trap_sites) return 0;
+	unsigned long i = trap_site_slot((uintptr_t) pos);
+	for (; trap_sites[i]; i = (i + 1) & ((1ul << TRAP_SITES_LOG2) - 1))
+	{ if (trap_sites[i] == (uintptr_t) pos) return 1; }
+	return 0;
+}
+
 static int sleep_for_seconds;
 static int stop_self;
 static int self_pid;
@@ -115,6 +153,8 @@ void replace_syscall_with_ud2(unsigned char *pos, unsigned len)
 		}
 	}
 #endif
+	/* before the ud2 goes in, so no thread can trap on an unrecorded site */
+	record_trap_site(pos);
 	replace_instruction_with(pos, len, replacement, sizeof replacement);
 }
 

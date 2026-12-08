@@ -29,4 +29,7 @@ int fflush(FILE *stream);
     } \
   } while (0)
 
+_Bool __systrap_is_trap_site(const void *pos) __attribute__((visibility("hidden")));
+extern void (*__systrap_chained_sigill_handler)(int, void *, void *) __attribute__((visibility("hidden")));
+
 #endif

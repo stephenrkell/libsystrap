@@ -26,6 +26,11 @@ void replace_instruction_with(unsigned char *pos, unsigned len,
 		unsigned char const *replacement, unsigned replacement_len);
 void replace_syscall_with_ud2(unsigned char *pos, unsigned len);
 
+/* A SIGILL not from one of our trap sites goes to this handler, if set,
+ * called SA_SIGINFO-style with our sigframe's siginfo and ucontext. */
+void __systrap_set_sigill_handler(void (*handler)(int signum, void *info, void *uctxt));
+void (*__systrap_get_sigill_handler(void))(int, void *, void *);
+
 /* really funky clients, e.g. a ld.so, might not run their own constructor, so ... */
 void __libsystrap_force_init(void) __attribute__((visibility("hidden")));
 
