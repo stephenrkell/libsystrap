@@ -618,7 +618,7 @@ Z||Z'|________|/    incl. saved ip = clone site (1)    |________|/    incl saved
 		    */
 		"2:\n"
 		   "nop\n"
-		  : [ret]  "=a" (ret)
+		  : [ret]  "=&a" (ret) /* early clobber: we load the syscall number before reading the args */
 		  , [gsp] "+m"(gsp)  /* gsp is a fake output, i.e. a clobber */
 		   /* We list gsp it as a memory in/out so that the compiler thinks it's
 		    * clobbered. That way, it will keep it in its stack slot during the asm block,
@@ -779,7 +779,7 @@ do_clone3(struct generic_syscall *gsp)
 		    */
 		"2:\n"
 		   "nop\n"
-		  : [ret]  "=a" (ret)
+		  : [ret]  "=&a" (ret) /* early clobber: we load the syscall number before reading the args */
 		  , [gsp] "+m"(gsp)  /* gsp is a fake output, i.e. a clobber */
 		   /* We list gsp it as a memory output so that the compiler thinks it's
 		    * clobbered. That way, it will keep it in its stack slot during the asm block,
