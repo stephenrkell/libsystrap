@@ -243,7 +243,7 @@ _Bool addr_is_in_ld_so(const void *pos)
 		 * my ld.so does not define etext. If we could get the phdrs we could
 		 * find the maximum vaddr... can we do this? */
 		if (ld_so_link_map) ld_so_end = get_text_segment_end_from_load_addr(
-			ld_so_link_map->l_addr);
+			(void*) ld_so_link_map->l_addr);
 	}
 
 	struct link_map *range_link_map = get_highest_loaded_object_below(pos);
