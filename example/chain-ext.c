@@ -248,14 +248,20 @@ void __hook_pre_enter(struct chain_load_ctxt *cc)
 	{
 		char *cwd = get_current_dir_name();
 		int ret = asprintf((char**) &our_absolute_loader_path, "%s/%s", cwd,
-			our_loader_path + strspn(our_loader_path, "./"));
+			our_loader_path + (
+				/* to be nice, drop a leading "./" if it is there */
+				(our_loader_path[0] == '.' && our_loader_path[1] == '/')
+				? 2
+				: 0
+			));
 		assert(ret > 0);
 		assert(our_absolute_loader_path);
 		assert(our_absolute_loader_path[0] == '/');
 		free(cwd);
 	}
 	our_canonical_loader_path = realpath(our_absolute_loader_path, NULL);
-	if (!our_canonical_loader_path) abort();
+	if (!our_canonical_loader_path) die("no canonical loader path (loader path: %s; absolute: %s\n",
+		our_loader_path, our_absolute_loader_path);
 
 	// FIXME: libsystrap isn't being init'd, so force it
 	__libsystrap_force_init();
@@ -271,9 +277,8 @@ void __hook_pre_enter(struct chain_load_ctxt *cc)
 	 * LD_PRELOAD list. Two cases: there's no LD_PRELOAD in envp, or there
 	 * is. */
 	/* Now ensure we have an appropriate LD_PRELOAD in place. */
-	fprintf(stderr, "Initial auxv....\n");
-	fflush(stderr);
-	print_auxv(stderr, p_auxv);
+	debug_printf(1, "Initial auxv....\n");
+	if (debug_level >= 1) print_auxv(stderr, p_auxv);
 	struct auxv_limits limits = get_auxv_limits(p_auxv);
 	const char *equals_pos = NULL;
 	char **found_existing_ld_preload = environ_get_env_vector_ptr("LD_PRELOAD",
@@ -317,7 +322,7 @@ void __hook_pre_enter(struct chain_load_ctxt *cc)
 		assert(ret > 0);
 	}
 
-	fprintf(stderr, "auxv after initial copy, adding/updating LD_PRELOAD (to \"%s\"):\n",
+	debug_printf(1, "auxv after initial copy, adding/updating LD_PRELOAD (to \"%s\"):\n",
 		new_ld_preload_env_string);
 	size_t bytes = ((uintptr_t) limits.asciiz_end - (uintptr_t) limits.p_argcount)
 		 + /* how many new vector entries? */ sizeof (char*) * ((env_vector_idx_to_update == -1) ? 1 : 0)
@@ -355,8 +360,7 @@ void __hook_pre_enter(struct chain_load_ctxt *cc)
 		new_lims.env_vector_start[env_vector_idx_to_update] =
 				&new_lims.asciiz_start[limits.asciiz_end - limits.asciiz_start];
 	}
-	fflush(stderr);
-	print_auxv(stderr, status.maybe_auxv);
+	if (debug_level >= 1) print_auxv(stderr, status.maybe_auxv);
 	assert(environ_getenv("LD_PRELOAD", (char**) new_lims.env_vector_start));
 	assert(0 == strcmp(environ_getenv("LD_PRELOAD", (char**) new_lims.env_vector_start),
 		new_ld_preload_env_string + sizeof "LD_PRELOAD=" - 1 ));
