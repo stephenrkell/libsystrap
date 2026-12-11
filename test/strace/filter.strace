@@ -1,0 +1,23 @@
+#!/bin/sh
+
+# This erases incidental / non-repeatable information from a strace -vif trace.
+# It does not normalise it to make it comparable with trace-syscalls-ld -- see norm.strace
+# for that.
+
+sed -E '# erase all but the last three hex digits of the call site address
+        s/\[[0-9a-f]{13}([0-9a-f]{3})\]/[..\1]/;
+        # collapse hex numbers that look like addresses
+        s/0x[0-9a-f]{12,}/ADDRESS/g;
+        # collapse struct literals in braces (do this before strings)
+        s/\{[^\}]*\}/BRACES/g;
+        # collapse string literals, including the '...' abbreviation syntax
+        s/"([^"]|[\\"])*"(\.\.\.)?/STRING/g;
+        # when a return value like ENOENT is reiterated symbolically and with explanation,
+        # just print the first form it appears in (PROBLEM: want the numeric one, not the first one)
+        s/ = (-?[0-9]+) +(-?E[A-Z0-9]*) +\(.*\)/ = \1/;
+        # collapse call args (must do AFTER collapsing smaller maybe-bracket-containing components
+        s/(\] +[a-z0-9_]+)\([^\)]*\)/\1(ARGS)/;
+        # When a return value is a small positive number, e.g. a file descriptor, collapse to POSNUM
+        s/= [1-9][0-9]{0,2}([^0-9]|$)/= POSNUM\1/;
+        # Drop a final question-mark-filled address, e.g. at exit_group
+        /^\[\?{16}\]/ d'

@@ -94,6 +94,7 @@ void replace_instruction_with(unsigned char *pos, unsigned len,
 	}
 }
 
+#ifdef __x86_64__
 static void insert_lcall_trap_site_with_retaddr(void *retaddr_pos, intptr_t bytes)
 {
 	/* Open "hashing"... */
@@ -106,13 +107,16 @@ static void insert_lcall_trap_site_with_retaddr(void *retaddr_pos, intptr_t byte
 	__systrap_lcall_retaddrs[(retaddr >> shift) & ((1ul << LCALL_LOG_NRETADDRS) - 1)] = retaddr;
 #undef MAX_SHIFT
 }
+#endif
 
 void replace_syscall(unsigned char *pos, unsigned len, void *limit, ElfW(Addr) pos_vaddr, ElfW(Addr) max_vaddr, _Bool dso_has_bumpers)
 {
 	assert(len >= 2);
 	static unsigned char replacement_ud2[] = { (unsigned char) 0x0f, (unsigned char) 0x0b }; // ud2
+#ifdef __x86_64__
 	static unsigned char replacement_lcall_rax[] = { (unsigned char) 0xff, (unsigned char) 0x98 }; // lcall  *0xnnnnnnnn(%rax)
 	static unsigned char replacement_lcall_rip[] = { (unsigned char) 0xff, (unsigned char) 0x1d }; // lcall  *0xnnnnnnnn(%rip)
+#endif
 #ifdef __i386__
 	if (is_sysenter_instr(pos, pos + len) &&
 			(uintptr_t) pos >= (uintptr_t) fake_sysinfo &&
@@ -133,17 +137,15 @@ void replace_syscall(unsigned char *pos, unsigned len, void *limit, ElfW(Addr) p
 			sysinfo_int80_offset = (uintptr_t) forward_pos - (uintptr_t) fake_sysinfo;
 		}
 	}
+	/* Now continue. */
 #endif
+#ifdef __x86_64__
 	int32_t bytes; /* we are reading beyond 'len' so need to check against limit */
 	if (
-#ifdef __x86_64__
 		pos + len + 4 <= (unsigned char *) limit &&
 		(memcpy(&bytes, pos+len, 4),    /* FIXME: use LCALL_FLIPPER_* defines */
 				bytes   >= MMAP_MIN &&  /* bytes are added to %rax, which >= 0 and <= SYSCALL_MAX */
 				bytes   <= 0x7fffffff - SYSCALL_MAX) /* ... but a high 'bytes' still mustn't exceed 2GB */
-#else
-		0 /* we don't use lcall except on x86_64 */
-#endif
 	)
 	{
 		debug_printf(1, "Replacing syscall at %p with trap (lcall via *0xPUNNED(%rax))\n", pos);
@@ -161,8 +163,7 @@ void replace_syscall(unsigned char *pos, unsigned len, void *limit, ElfW(Addr) p
 			set_low_addr_in_use((void*)((intptr_t) bytes + SYSCALL_MAX));
 		}
 	}
-	else if (
-#ifdef __x86_64__
+	if (
 		dso_has_bumpers /* FIXME: distinguish pre-bumper and post-bumper, for brk areas */ &&
 		pos + len + 4 <= (unsigned char *) limit &&
 		(memcpy(&bytes, pos+len, 4), (  /* FIXME: use LCALL_BUMPER_* defines */
@@ -170,9 +171,6 @@ void replace_syscall(unsigned char *pos, unsigned len, void *limit, ElfW(Addr) p
 		     || ((intptr_t) pos_vaddr + len + 4 + bytes <= -6) /* land in bumper 6 bytes before vaddr 0 */
 		  )
 		)
-#else
-		0 /* we don't use lcall except on x86_64 */
-#endif
 	)
 	{
 		debug_printf(1, "Replacing syscall at %p with trap (lcall via *0xPUNNED(%rip))\n", pos);
@@ -180,6 +178,7 @@ void replace_syscall(unsigned char *pos, unsigned len, void *limit, ElfW(Addr) p
 		replace_instruction_with(pos, len, replacement_lcall_rip, sizeof replacement_lcall_rip);
 	}
 	else
+#endif /* we are an 'else' block in x86_64, an unconditional block in i386 */
 	{
 		debug_printf(1, "Replacing syscall at %p with trap (ud2)\n", pos);
 		replace_instruction_with(pos, len, replacement_ud2, sizeof replacement_ud2);

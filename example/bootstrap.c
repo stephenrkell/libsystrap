@@ -62,6 +62,24 @@ int open(const char *pathname, int flags, ...);
 // stringify expanded
 #define stringifx(cond) stringify(cond)
 
+#ifdef __x86_64__
+#define push_replacement_table_entry(name) \
+WRAP_GENERIC_AS_RAW(replacement_ ## name); \
+__asm__( ".pushsection __replaced_syscalls,\"aw\", @progbits\n"\
+  ASMPTR " " stringifx(expand(__NR_ ## name)) "\n"\
+  ASMPTR " __raw_replacement_" #name "\n"\
+  ".popsection\n"\
+);
+#else
+/* non-raw version, i.e. for arches not using the call frame but only the sigframe, i.e. i386 */
+#define push_replacement_table_entry(name) \
+__asm__( ".pushsection __replaced_syscalls,\"aw\", @progbits\n"\
+  ASMPTR " " stringifx(expand(__NR_ ## name)) "\n"\
+  ASMPTR " replacement_" #name "\n"\
+  ".popsection\n"\
+)
+#endif
+
 #define REPLACE(name) \
 /* we expect a name_args and name_ret_t... */ \
 /* ... name_args is a higher-order macro expandable with expand_name, above, and friends... */ \
@@ -75,12 +93,8 @@ long replacement_ ## name (struct generic_syscall *s) \
 	    trap_len(&s->saved_context->uc.uc_mcontext), NULL); \
 	return (long) ret; \
 } \
-WRAP_GENERIC_AS_RAW(replacement_ ## name); \
-__asm__( ".pushsection __replaced_syscalls,\"aw\", @progbits\n"\
-  ASMPTR " " stringifx(expand(__NR_ ## name)) "\n"\
-  ASMPTR " __raw_replacement_" #name "\n"\
-  ".popsection\n"\
-);
+push_replacement_table_entry(name);
+
 #define bootstrap_proto(n) \
 __attribute__((visibility("hidden"))) \
 n ## _ret_t  bootstrap_ ## n( n ## _args (expand_name_and_type, comma), void *caller )

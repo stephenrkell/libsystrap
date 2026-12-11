@@ -1,0 +1,26 @@
+#!/bin/sh
+
+# the normalised strace gives us things like
+# [..a77] brk >
+# [..a77] brk < ADDRESS
+# [..ad3] mmap >
+# [..ad3] mmap < ADDRESS
+# [..817] access >
+# [..817] access < -1
+# [..94d] openat >
+# [..94d] openat < -1
+# [..75a] newfstatat >
+# [..75a] newfstatat < -1
+#
+# ... make ours look like that? Or we can change that....
+
+
+sed -E '# Put addresses at the beginning of the line
+        s/== PID == (.*)(@(\.\.[0-9a-f]{3})?)(.*)/[\2] \1\4/;
+        # For returns, re-output the syscall name so it resembles the call
+        s/< (.*) \(from ([a-z0-9_]+).*\)/\2 < \1/;
+        # For calls, put the > later
+        s/> ([a-z0-9_]+)/\1 >/;
+        # Drop the "((unknown)+0x0)" and similar... we have no brackets left
+        s/ +\(.*\)//'
+        

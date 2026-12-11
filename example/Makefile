@@ -168,7 +168,10 @@ $(info CHAIN_LOADER_OBJS is $(CHAIN_LOADER_OBJS))
 # these files are built from donald sources
 LDSO_OBJS := premain.o main.o entry.o load.o debug.o start.o chain.o
 $(info LDSO_OBJS is $(LDSO_OBJS))
-TRACER_OBJS := syscall-names.o lcall.o
+TRACER_OBJS := syscall-names.o
+ifeq ($(arch),x86_64)
+TRACER_OBJS += lcall.o
+endif
 ALL_OBJS := $(LDSO_OBJS) $(CHAIN_LOADER_OBJS) $(TRACER_OBJS) dlmalloc.o \
   trace-syscalls.o # noop-syscalls.o
 DEPS := $(patsubst %.o,%.d,$(ALL_OBJS))
@@ -328,6 +331,8 @@ $(LOADER_TARGETS): trace-syscalls-ld.lds $(LDSO_OBJS) $(CHAIN_LOADER_OBJS) $(TRA
 	$(DYNSUBST) $@ $$( awk "BEGIN { print `cpp -include /usr/include/elf.h -o - <<<'DT_RELSZ'   | tail -n1` ;}" ) $$( awk "BEGIN { print $(DT_BOOTSTRAP_RELSZ); }" )
 	$(DYNSUBST) $@ $$( awk "BEGIN { print `cpp -include /usr/include/elf.h -o - <<<'DT_RELAENT' | tail -n1` ;}" ) $$( awk "BEGIN { print $(DT_BOOTSTRAP_RELAENT); }" ) || \
 	$(DYNSUBST) $@ $$( awk "BEGIN { print `cpp -include /usr/include/elf.h -o - <<<'DT_RELENT'  | tail -n1` ;}" ) $$( awk "BEGIN { print $(DT_BOOTSTRAP_RELENT); }" )
+	# check that the output file has no UND symbols that are non-weak
+	! grep -E '^0+[^w]*UND' <<< "$$( objdump -T "$@" )"
 
 trace-syscalls-ld.lds: $(shell which ld) $(THIS_MAKEFILE)
 	USE_LD=ld.bfd $(CC) $(CFLAGS) -fuse-ld=bfd -nostdlib -nostartfiles -shared \

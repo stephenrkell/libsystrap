@@ -1,0 +1,15 @@
+#!/bin/sh
+
+# This erases incidental / non-repeatable information from a trace-syscalls trace.
+# It does not normalise it to make it comparable with strace -- see norm.trace-syscalls-ld
+# for that.
+
+# We retain only the last three hex digits of a syscall site, because
+# these do not vary depending on the load address.
+sed -E 's/@0x[0-9a-f]*([0-9a-f]{3})/@..\1/;
+        s/\+0x[0-9a-f]*([0-9a-f]{3})/+..\1/;
+        s/([^\+])0x[0-9a-f]{12,}/\1ADDRESS/g;
+        s/== [0-9]+ ==/== PID ==/;
+        s/([<>] [a-z0-9_]+)\([^\)]*\)/\1/;
+        s/ < 0x[1-9a-f][0-9a-f]? / < POSNUM /'
+    

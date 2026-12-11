@@ -288,7 +288,9 @@ void start_tracing(ElfW(auxv_t) *p_auxv_start, _Bool apply_replacements, void *a
 #else
 	trap_all_mappings(); // XXX: use this to trap the fake vdso too; have just "copy_vdso(...)"?
 #endif
-#define USE_LCALL
+#ifdef __x86_64__
+#define USE_LCALL     /* FIXME: more configurable please */
+#endif
 #if defined(USE_LCALL) && defined(CHAIN_LOADER)
 	install_lcall_flipper();
 #endif

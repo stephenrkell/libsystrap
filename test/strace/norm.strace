@@ -1,0 +1,6 @@
+#!/bin/sh
+
+sed -E '# When something looks like an outgoing call, put a chevron not the call (bracketed) form
+        s/(\] +[a-z0-9_]+)\([^\)]*\)/\1 >/;
+        # Create a separate line for returns
+        s/(.*) > += /\1 >\n\1 < /'
