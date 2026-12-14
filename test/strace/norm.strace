@@ -13,14 +13,25 @@ else
     }
 fi
 
+# One of our nastiest rewrites is from e.g. "-1 ENOENT" to "-2".
+# Build the sed fragment out-of-line here. With sed, of course.
+errno_sed_prog="$( { cat /usr/include/asm-generic/errno-base.h; \
+  printf '#define ENOTSOCK 88\n'; } | \
+  sed -nE '/^#define[[:blank:]]+(E[A-Z0-9]+)[[:blank:]]+([0-9]+).*/ {s^^s/ = -1 \1 +\(.*\)/ = -\2/\;^; p}' )"
+# we also drop the bracketed explanation after the E* symbol
+
 sed -E '# If the first line is execve, drop it
         1 s/.*execve.*//;
-        /^$/ d;
+        /^$/ d;'\
+"${errno_sed_prog}"'
         # When something looks like an outgoing call, put a chevron not the call (bracketed) form
         s/(\] +[a-z0-9_]+)\([^\)]*\)/\1 >/;
         # Create a separate line for returns, unless the return value is ?
         s/(.*) > += ([^\?])/\1 >\n\1 < \2/;
+        # apply the same POSNUM and 0x0 filter as trace-syscalls-ld uses
+        s/ < 0x[1-9a-f][0-9a-f]?( |$)/ < POSNUM\1/;
+        s/ < 0x0 / < 0 /;
         # if the return value is ? just leave the outgoing call
         s/(.*) > += \?/\1 >/;' | filter_call_names | \
-        awk  'BEGIN { pat="(\\.\\.([0-9a-f]+))"; } $0 ~ pat { hexnum=gensub(".*" pat ".*", "\\2", 1); l=gensub("(.*)" pat "(.*)", "\\1.." sprintf("%x", -2 + strtonum("0x" hexnum)) "\\4", 1); print l; }'
+        awk  'BEGIN { pat="(\\.\\.([0-9a-f]+))"; } $0 ~ pat { hexnum=gensub(".*" pat ".*", "\\2", 1); l=gensub("(.*)" pat "(.*)", "\\1.." sprintf("%03x", -2 + strtonum("0x" hexnum)) "\\4", 1); print l; }'
         # ^^ decrease the addresses by two, because strace gives the return address not instr
