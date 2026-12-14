@@ -165,40 +165,45 @@ static void deinit_loader_path(void)
 	free((void*) our_canonical_loader_path);
 }
 
-static void print_auxv(FILE *stream, ElfW(auxv_t) *p_auxv)
+/* auxv routines...
+ *
+ * CARE: the auxiliary vector, i.e. array of ElfW(auxv_t) entries,
+ * is in the middle of a wider "auxv block". We need to be very careful
+ * which one we are pointing to. If we write plain "auxv" it must be
+ * a pointer to the aux vector proper, not the block. Conversely, the
+ * block starts with an intptr_t holding the value of argc. */
+static void print_auxv(FILE *stream, ElfW(auxv_t) *p_auxv, struct auxv_limits *p_limits)
 {
-	struct auxv_limits lims = get_auxv_limits(p_auxv);
-	
-	fprintf(stream, "argcount: %d at %p\n", *lims.p_argcount, lims.p_argcount);
-	fprintf(stream, "asciiz: %p to %p (%lu bytes)\n", lims.asciiz_start, lims.asciiz_end,
-		(unsigned long) (lims.asciiz_end - lims.asciiz_start));
+	fprintf(stream, "argcount: %d at %p\n", *p_limits->p_argcount, p_limits->p_argcount);
+	fprintf(stream, "asciiz: %p to %p (%lu bytes)\n", p_limits->asciiz_start, p_limits->asciiz_end,
+		(unsigned long) (p_limits->asciiz_end - p_limits->asciiz_start));
 	
 	fprintf(stream, "args:\n");
-	assert(lims.arg_vector_terminator == lims.arg_vector_start + *lims.p_argcount);
-	for (int i = 0; i < *lims.p_argcount; ++i)
+	assert(p_limits->arg_vector_terminator == p_limits->arg_vector_start + *p_limits->p_argcount);
+	for (int i = 0; i < *p_limits->p_argcount; ++i)
 	{
-		fprintf(stream, "[%03d] (%p) %s\n", i, lims.arg_vector_start[i], lims.arg_vector_start[i]);
+		fprintf(stream, "[%03d] (%p) %s\n", i, p_limits->arg_vector_start[i], p_limits->arg_vector_start[i]);
 	}
 	fprintf(stream, "\nenv:\n");
 	unsigned i = 0; // new 'i'
-	char **p = (char**) lims.env_vector_start;
-	for (; p != (char**) lims.env_vector_terminator + 1; ++i, ++p)
+	char **p = (char**) p_limits->env_vector_start;
+	for (; p != (char**) p_limits->env_vector_terminator + 1; ++i, ++p)
 	{
 		fprintf(stream, "[%03d] (%p) %s\n", i, *p, *p);
 	}
-	assert(p == (char**) lims.env_vector_terminator + 1);
-	ElfW(auxv_t) *p_e = lims.aux_vector_start;
+	assert(p == (char**) p_limits->env_vector_terminator + 1);
+	ElfW(auxv_t) *p_e = p_limits->aux_vector_start;
 	fprintf(stream, "\nauxv:\n");
 	i = 0;
-	for (; p_e != (ElfW(auxv_t)*) lims.aux_vector_terminator + 1; ++i, ++p_e)
+	for (; p_e != (ElfW(auxv_t)*) p_limits->aux_vector_terminator + 1; ++i, ++p_e)
 	{
 #define expand_auxv_string_tags(tag) || p_e->a_type == tag
 		if (0 auxv_string_tags(expand_auxv_string_tags))
 		{
 			fprintf(stream, "[%03d] %08x : (%p) \"%s\" %swithin asciiz limit %p\n", i, (unsigned) p_e->a_type,
 				(char*) p_e->a_un.a_val, (unsigned long) p_e->a_un.a_val,
-				((char*) p_e->a_un.a_val >= lims.asciiz_start && 
-					(char*) p_e->a_un.a_val < lims.asciiz_end) ? "" : "not ", lims.asciiz_end);
+				((char*) p_e->a_un.a_val >= p_limits->asciiz_start &&
+					(char*) p_e->a_un.a_val < p_limits->asciiz_end) ? "" : "not ", p_limits->asciiz_end);
 		}
 		else
 		{
@@ -206,6 +211,136 @@ static void print_auxv(FILE *stream, ElfW(auxv_t) *p_auxv)
 				(long) p_e->a_un.a_val);
 		}
 	}
+}
+
+static ElfW(auxv_t) *alloc_and_rewrite_auxv_for_wraparound(ElfW(auxv_t) *p_auxv, struct auxv_limits *p_limits)
+{
+	/* To be a wraparound loader, we want ourselves (canonically) to be the head of the
+	 * LD_PRELOAD list. Two cases: there's no LD_PRELOAD in envp, or there is. */
+	debug_printf(1, "Initial auxv before wraparound modification....\n");
+	if (debug_level >= 1) print_auxv(stderr, p_auxv, p_limits);
+	const char *equals_pos = NULL;
+	char **found_existing_ld_preload = environ_get_env_vector_ptr("LD_PRELOAD",
+		(char**) p_limits->env_vector_start, &equals_pos);
+	char *new_ld_preload_env_string;
+	int env_vector_idx_to_update = -1;
+	void *new_auxv_block = NULL;
+	if (found_existing_ld_preload)
+	{
+		/* Does the found string already begin with us? If not, we need to make it so.
+		 * TODO: do an identity check on the file, because funky paths with '../' can
+		 * still fool us. */
+		const char *preload_str = equals_pos + 1;
+		size_t nbytes_first_word = strcspn(preload_str, ": "); /* matches glibc's logic */
+		if ((strlen(our_absolute_loader_path) == nbytes_first_word
+				&& 0 == strncmp(preload_str, our_absolute_loader_path, nbytes_first_word))
+		||  (strlen(our_canonical_loader_path) == nbytes_first_word
+				&& 0 == strncmp(preload_str, our_canonical_loader_path, nbytes_first_word)))
+		{
+			/* It's a match. We don't need to change anything. */
+			return NULL;
+		}
+		/* Else we have an LD_PRELOAD string but it is not what we require. Make a
+		 * new one and fix up the vector entry with a pointer to the new string.
+		 * To allow us to create the string in temporary heap memory, we should use the
+		 * ability of copy_and_resize_auxv to add new string data as it copies, then update
+		 * the vector entry. */
+		env_vector_idx_to_update = found_existing_ld_preload - (char**) p_limits->env_vector_start;
+
+		int ret = asprintf(&new_ld_preload_env_string, "LD_PRELOAD=%s %s",
+				our_absolute_loader_path, preload_str);
+		assert(ret > 0);
+		/* XXX: another quirk is that if we leave the old LD_PRELOAD string in the asciiz,
+		 * quick-and-dirty methods that reflect on the environment by dumping these strings
+		 * will be led astray. Really we may want to completely repack the asciiz area. */
+	}
+	else
+	{
+		/* We need to add a new env vector entry, as well as the string data.*/
+		int ret = asprintf(&new_ld_preload_env_string, "LD_PRELOAD=%s", our_absolute_loader_path);
+		assert(ret > 0);
+	}
+
+	debug_printf(1, "auxv after initial copy, adding/updating LD_PRELOAD (to \"%s\"):\n",
+		new_ld_preload_env_string);
+
+/* These macros work for auxv blocks that our own copy routine
+ * has written. They need not work for auxv blocks found in other places. */
+#define AUXV_BLOCK_OFFSET_TO_ARGCOUNT                      0
+#define AUXV_BLOCK_OFFSET_TO_ARGV                          (sizeof (intptr_t))
+#define AUXV_BLOCK_OFFSET_TO_ENV(nargs_without_terminator) ( \
+                 AUXV_BLOCK_OFFSET_TO_ARGV + (1 + (nargs_without_terminator)) * sizeof (char*) )
+#define AUXV_BLOCK_OFFSET_TO_AUXV(nargs_without_terminator, nenv_without_terminator) ( \
+                 AUXV_BLOCK_OFFSET_TO_ENV(nargs_without_terminator) + \
+                      (1 + (nenv_without_terminator)) * sizeof (char*) )
+#define AUXV_BLOCK_OFFSET_TO_ASCIIZ(nargs_without_terminator, nenv_without_terminator, naux_without_terminator) ( \
+                 AUXV_BLOCK_OFFSET_TO_AUXV(nargs_without_terminator, nenv_without_terminator) + \
+                      (1 + (naux_without_terminator)) * sizeof (ElfW(auxv_t)) )
+
+	size_t bytes = ((uintptr_t) p_limits->asciiz_end - (uintptr_t) p_limits->p_argcount)
+		 + /* how many new vector entries? */ sizeof (char*) * ((env_vector_idx_to_update == -1) ? 1 : 0)
+		 + /* how many new characters in asciiz? */ 1 + strlen(new_ld_preload_env_string)
+		 + 15 /* alignment hack: worst-case padding when doing 16-byte alignment */;
+	char *new_env[] = { new_ld_preload_env_string + 0 }; // may or may not be used
+	new_auxv_block = malloc(bytes);
+	struct auxv_copy_status status = copy_and_resize_auxv(new_auxv_block,
+		p_auxv,
+		p_limits,
+		/* n entries incl terminator */ 1 + (p_limits->aux_vector_terminator - p_auxv),
+		/* additional_auxv_entries   */ NULL,
+		/* n_env_entries_incl_terminator */ 1 + (p_limits->env_vector_terminator - p_limits->env_vector_start)
+			+ ((env_vector_idx_to_update == -1) ? 1 : 0),
+		/* additional_env_entries */ new_env,
+		/* n_argv_entries_incl_terminator */ 1 + (p_limits->arg_vector_terminator - p_limits->arg_vector_start),
+		/* additional_argv_entries */ NULL,
+		/* total_bytes_at_dest */ bytes,
+		/* additional_asciiz_data */ new_ld_preload_env_string,
+		1u + strlen(new_ld_preload_env_string) /* just one string */
+	);
+	if (status.last_component_copied != AUXV_ASCIIZ)
+	{
+		/* This indicates an error. */
+		die("could not copy the auxv");
+	}
+	/* CARE: ideally use new_lims only in assertions, to avoid optimised builds
+	 * from having to compute the limits unnecessarily many times. We can use our
+	 * AUXV_BLOCK_* macros since it is our code that wrote this block. */
+	struct auxv_limits new_lims = get_auxv_limits(status.maybe_auxv);
+	assert(new_lims.p_argcount == new_auxv_block);
+	if (env_vector_idx_to_update != -1)
+	{
+		/* This means we didn't add a new env vector entry. So we must
+		 * update the old one. Or rather its new copy.
+		 * FIXME: this is a bit fragile. We assume our string has ended up
+		 * immediately after the "old asciiz's worth" of bytes. */
+		char **new_env = (char**) ((char*) new_auxv_block + AUXV_BLOCK_OFFSET_TO_ENV(
+			p_limits->arg_vector_terminator - p_limits->arg_vector_start));
+		assert(0 == strncmp(new_env[env_vector_idx_to_update], "LD_PRELOAD=", 11));
+		char *new_string =
+				(char*) new_auxv_block + AUXV_BLOCK_OFFSET_TO_ASCIIZ(
+					p_limits->arg_vector_terminator - p_limits->arg_vector_start,
+					p_limits->env_vector_terminator - p_limits->env_vector_start,
+					p_limits->aux_vector_terminator - p_limits->aux_vector_start
+				) + (p_limits->asciiz_end - p_limits->asciiz_start);
+		assert(0 == strcmp(new_string, new_ld_preload_env_string));
+		new_env[env_vector_idx_to_update] = new_string;
+	}
+#ifndef NDEBUG
+	if (debug_level >= 1) print_auxv(stderr, status.maybe_auxv, &new_lims);
+#endif
+	assert(environ_getenv("LD_PRELOAD", (char**) new_lims.env_vector_start));
+	assert(0 == strcmp(environ_getenv("LD_PRELOAD", (char**) new_lims.env_vector_start),
+		new_ld_preload_env_string + sizeof "LD_PRELOAD=" - 1 ));
+	free(new_ld_preload_env_string); // we allocated this only if creating a new LD_PRELOAD string
+	size_t auxv_offset_from_block = AUXV_BLOCK_OFFSET_TO_AUXV(
+					p_limits->arg_vector_terminator - p_limits->arg_vector_start,
+					(p_limits->env_vector_terminator - p_limits->env_vector_start)
+					 + ((env_vector_idx_to_update == -1) ? 1 : 0));
+	ElfW(auxv_t) *new_auxv = (ElfW(auxv_t) *) ((char*) new_auxv_block + auxv_offset_from_block);
+	fprintf(stderr, "new auxv: %p (block: %p)\n", new_auxv, new_auxv_block);
+	fflush(stderr);
+	assert(new_auxv == new_lims.aux_vector_start);
+	return new_auxv;
 }
 
 void __hook_pre_enter(struct chain_load_ctxt *cc)
@@ -273,107 +408,44 @@ void __hook_pre_enter(struct chain_load_ctxt *cc)
 	// for the real ld.so to overwrite r_map?
 	clear_temporary_link_map(cc->our_dt_debug);
 
-	/* Tweak the environment. We want ourselves (canonically) to be the head of the 
-	 * LD_PRELOAD list. Two cases: there's no LD_PRELOAD in envp, or there
-	 * is. */
-	/* Now ensure we have an appropriate LD_PRELOAD in place. */
-	debug_printf(1, "Initial auxv....\n");
-	if (debug_level >= 1) print_auxv(stderr, p_auxv);
-	struct auxv_limits limits = get_auxv_limits(p_auxv);
-	const char *equals_pos = NULL;
-	char **found_existing_ld_preload = environ_get_env_vector_ptr("LD_PRELOAD",
-		(char**) limits.env_vector_start, &equals_pos);
-	char *new_ld_preload_env_string;
-	unsigned env_vector_idx_to_update = -1;
-	void *new_auxv_block = NULL;
-	if (found_existing_ld_preload)
-	{
-		/* Does the found string already begin with us? If not, we need to make it so.
-		 * TODO: do an identity check on the file, because funky paths with '../' can
-		 * still fool us. */
-		const char *preload_str = equals_pos + 1;
-		size_t nbytes_first_word = strcspn(preload_str, ": "); /* matches glibc's logic */
-		if ((strlen(our_absolute_loader_path) == nbytes_first_word
-				&& 0 == strncmp(preload_str, our_absolute_loader_path, nbytes_first_word))
-		||  (strlen(our_canonical_loader_path) == nbytes_first_word
-				&& 0 == strncmp(preload_str, our_canonical_loader_path, nbytes_first_word)))
-		{
-			/* It's a match. We don't need to change anything. */
-			goto skip_rewrite_auxv;
-		}
-		/* Else we have an LD_PRELOAD string but it is not what we require. Make a
-		 * new one and fix up the vector entry with a pointer to the new string.
-		 * To allow us to create the string in temporary heap memory, we should use the
-		 * ability of copy_and_resize_auxv to add new string data as it copies, then update
-		 * the vector entry. */
-		env_vector_idx_to_update = found_existing_ld_preload - (char**) limits.env_vector_start;
+	/* We use wraparound loading unless we're told not to. Disabling
+	 * wraparound breaks our handling of dynamic linking. */
+	_Bool wraparound = !getenv("TRACE_SYSCALLS_NO_WRAPAROUND_LOADER");
+	ElfW(auxv_t) *new_auxv = NULL;
+	struct auxv_limits new_limits;
+	struct auxv_limits old_limits = get_auxv_limits(p_auxv);
+	/* If wraparound, tweak the environment to ensure we have an appropriate LD_PRELOAD in place. */
+	if (wraparound) new_auxv = alloc_and_rewrite_auxv_for_wraparound(p_auxv, &old_limits);
+	if (new_auxv) new_limits = get_auxv_limits(new_auxv);
+	/* Now we may have a new auxv block on the malloc heap.
+	 * We now do another copy: copy either this, or the old auxv, to the new stack. */
+	ElfW(auxv_t) *auxv_to_copy = new_auxv ? new_auxv : p_auxv;
+	struct auxv_limits *p_limits_to_copy = new_auxv ? &new_limits : &old_limits;
 
-		int ret = asprintf(&new_ld_preload_env_string, "LD_PRELOAD=%s %s",
-				our_absolute_loader_path, preload_str);
-		assert(ret > 0);
-		/* XXX: another quirk is that if we leave the old LD_PRELOAD string in the asciiz,
-		 * quick-and-dirty methods that reflect on the environment by dumping these strings
-		 * will be led astray. Really we may want to completely repack the asciiz area. */
-	}
-	else
-	{
-		/* We need to add a new env vector entry, as well as the string data.*/
-		int ret = asprintf(&new_ld_preload_env_string, "LD_PRELOAD=%s", our_absolute_loader_path);
-		assert(ret > 0);
-	}
-
-	debug_printf(1, "auxv after initial copy, adding/updating LD_PRELOAD (to \"%s\"):\n",
-		new_ld_preload_env_string);
-	size_t bytes = ((uintptr_t) limits.asciiz_end - (uintptr_t) limits.p_argcount)
-		 + /* how many new vector entries? */ sizeof (char*) * ((env_vector_idx_to_update == -1) ? 1 : 0)
-		 + /* how many new characters in asciiz? */ 1 + strlen(new_ld_preload_env_string)
-		 + 15 /* alignment hack: worst-case padding when doing 16-byte alignment */;
-	char *new_env[] = { new_ld_preload_env_string + 0 }; // may or may not be used
-	new_auxv_block = malloc(bytes);
-	struct auxv_copy_status status = copy_and_resize_auxv(new_auxv_block,
-		p_auxv,
-		&limits,
-		/* n entries incl terminator */ 1 + (limits.aux_vector_terminator - p_auxv),
-		/* additional_auxv_entries   */ NULL,
-		/* n_env_entries_incl_terminator */ 1 + (limits.env_vector_terminator - limits.env_vector_start)
-			+ ((env_vector_idx_to_update == -1) ? 1 : 0),
-		/* additional_env_entries */ new_env,
-		/* n_argv_entries_incl_terminator */ 1 + (limits.arg_vector_terminator - limits.arg_vector_start),
-		/* additional_argv_entries */ NULL,
-		/* total_bytes_at_dest */ bytes,
-		/* additional_asciiz_data */ new_ld_preload_env_string,
-		1u + strlen(new_ld_preload_env_string) /* just one string */
-	);
-	if (status.last_component_copied != AUXV_ASCIIZ)
-	{
-		/* This indicates an error. */
-		die("could not copy the auxv");
-	}
-	struct auxv_limits new_lims = get_auxv_limits(status.maybe_auxv);
-	assert(new_lims.p_argcount == new_auxv_block);
-	if (env_vector_idx_to_update != -1)
-	{
-		/* This means we didn't add a new env vector entry. So we must
-		 * update the old one. Or rather its new copy.
-		 * FIXME: this is a bit fragile. We assume our string has ended up
-		 * immediately after the "old asciiz's worth" of bytes. */
-		new_lims.env_vector_start[env_vector_idx_to_update] =
-				&new_lims.asciiz_start[limits.asciiz_end - limits.asciiz_start];
-	}
-	if (debug_level >= 1) print_auxv(stderr, status.maybe_auxv);
-	assert(environ_getenv("LD_PRELOAD", (char**) new_lims.env_vector_start));
-	assert(0 == strcmp(environ_getenv("LD_PRELOAD", (char**) new_lims.env_vector_start),
-		new_ld_preload_env_string + sizeof "LD_PRELOAD=" - 1 ));
-	free(new_ld_preload_env_string); // we allocated this only if creating a new LD_PRELOAD string
-skip_rewrite_auxv:
-	// now we have "new_auxv_block" on the malloc heap; XXX: use it!
 // We can't do a single memcpy, combining with low-stack below, because
 // (1) non-x86-64 platforms don't do this, and
-// (2) the copy above also added to the asciiz, whereas the one below wants
+// (2) in general we may be moving the asciiz so we need to fix up all the pointers
+// (3) the copy above may have also added to the asciiz, whereas the one below wants
 //     not to move asciiz. So we are forced to do two copies.
 // We are also forced to allocate *some* storage that we do not free here,
 // because the asciiz has to live somewhere.
 
+	assert((uintptr_t) sp_on_entry == (uintptr_t) old_limits.p_argcount);
+#define N_AUXV_ENTRIES (1 + (p_limits_to_copy->aux_vector_terminator - auxv_to_copy))
+#define N_ENV_ENTRIES (1 + (p_limits_to_copy->env_vector_terminator - p_limits_to_copy->env_vector_start))
+#define N_ARGV_ENTRIES (1 + (p_limits_to_copy->arg_vector_terminator - p_limits_to_copy->arg_vector_start))
+	/* We write the auxv from a 16-byte-aligned position, and everything we write
+	 * prior to asciiz is sized in units of 8 bytes. So there's never any need to
+	 * insert padding in the middle. The format of the new auxv block is exactly as
+	 * implied by the following sizeof calculation, in the order given. */
+	size_t copy_len =
+		sizeof (intptr_t) /* <-- argc */ +
+		sizeof (char*) * (N_ENV_ENTRIES) +
+		sizeof (char*) * (N_ARGV_ENTRIES) +
+		sizeof (ElfW(auxv_t)) * (N_AUXV_ENTRIES) +
+		0 // <-- don't copy asciiz here
+		;
+#if defined(__x86_64__)
 	/* For the lcall instrumentation, we need to have a low stack.
 	 * Since we don't come back here, now is the time to create a new stack
 	 * and call the entry point with it.
@@ -381,32 +453,14 @@ skip_rewrite_auxv:
 	 * HACK: pick a low 8MB, mprotect it writeable, zero it, set rsp, go!
 	 * We have already mapped some memory there, but perhaps not RW.
 	 */
-#if defined(__x86_64__) /* FIXME: something randomised and less arbitrary, + track unused <2GB space */
 	void *low_stack_top = create_initial_low_stack();
-	/* __real_enter will reset the stack pointer, so make sure we influence it. */
-	extern ElfW(auxv_t) *p_auxv;
-	extern void *sp_on_entry;
-	assert((uintptr_t) sp_on_entry == (uintptr_t) limits.p_argcount);
-	/* We need to memcpy the initial stack, otherwise ld.so won't be able to get
-	 * its aux vector and whatnot. We copy from the *end* of the asciiz block. */
-#define N_AUXV_ENTRIES (1 + (new_auxv_block ? (new_lims.aux_vector_terminator - status.maybe_auxv) \
-			                : (limits.aux_vector_terminator   - p_auxv)))
-#define N_ENV_ENTRIES (1 + (limits.env_vector_terminator - limits.env_vector_start) \
-			+ ((new_auxv_block && env_vector_idx_to_update == -1) ? 1 : 0))
-#define N_ARGV_ENTRIES (1 + (limits.arg_vector_terminator - limits.arg_vector_start))
-	/* Need to preserve 16-byte alignment */
-	size_t copy_len = //ROUND_UP_PTR(
-		sizeof (intptr_t) /* <-- argc */ +
-		sizeof (char*) * (N_ENV_ENTRIES) +
-		sizeof (char*) * (N_ARGV_ENTRIES) +
-		sizeof (ElfW(auxv_t)) * (N_AUXV_ENTRIES) +
-		/*((uintptr_t) limits.asciiz_end - (uintptr_t) limits.asciiz_start)*/ 0 // <-- don't copy asciiz here
-		/*, 16)*/;
 	void *new_sp_on_entry =  ROUND_DOWN_PTR(low_stack_top - copy_len, 16); // <-- we need to preserve 16-byte alignment of the stack
-	//memcpy(new_sp_on_entry, sp_on_entry, memcpy_len);
+#else
+	void *new_sp_on_entry =  ROUND_DOWN_PTR(sp_on_entry - copy_len, 16); // <-- we need to preserve 16-byte alignment of the stack
+#endif
 	struct auxv_copy_status final_copy_status = copy_and_resize_auxv((char*) new_sp_on_entry,
-		new_auxv_block ? status.maybe_auxv : p_auxv,
-		new_auxv_block ? &new_lims : &limits,
+		auxv_to_copy,
+		p_limits_to_copy,
 		/* n entries incl terminator -- same */
 		N_AUXV_ENTRIES,
 		/* additional_auxv_entries   */ NULL,
@@ -420,13 +474,19 @@ skip_rewrite_auxv:
 	);
 	assert(final_copy_status.last_component_copied == AUXV_AUX_VECTOR); // asciiz should stay where it was!
 	debug_printf(0, "low stack: replacing rsp=%p with %p\n", sp_on_entry, new_sp_on_entry);
+	// HACK: update the global
 	sp_on_entry = new_sp_on_entry;
 	/* XXX: how will the ld.so actually locate the auxv? I'm not sure we've done enough.
 	 * Also the return value of AUXV_ENV_VECTOR, above, does not seem right. */
-#endif
-	/* FIXME: we never free this! The asciiz we need is contained within.
-	 * Should we manage this another way? Probably, yes. */
-	//if (new_auxv_block) free(new_auxv_block);
+
+	if (new_auxv)
+	{
+		void *new_auxv_block __attribute__((unused)) = new_limits.p_argcount;
+		/* FIXME: we never free this! The asciiz we need is contained within.
+		 * Should we manage this another way? Probably, yes. */
+		//free(new_auxv_block);
+	}
+
 	// now we will proceed to the real entry point
 }
 
