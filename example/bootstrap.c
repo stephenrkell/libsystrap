@@ -88,9 +88,6 @@ long replacement_ ## name (struct generic_syscall *s) \
 { \
 	name ## _args(init_from_generic, ;); /* populate locals, named after args, from s->args[*] */ \
 	name ## _ret_t ret = bootstrap_ ## name( name ## _args(expand_name, comma), s->site ); \
-	if (__systrap_post_handling) __systrap_post_handling(/*s, (uintptr_t) ret*/ name ## _args(expand_name, real_comma)); \
-	fixup_sigframe_for_return(s->saved_context, (long) ret, \
-	    trap_len(&s->saved_context->uc.uc_mcontext), NULL); \
 	return (long) ret; \
 } \
 push_replacement_table_entry(name);
