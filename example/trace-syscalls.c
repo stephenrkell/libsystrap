@@ -459,7 +459,8 @@ void print_post_syscall(void *stream, struct generic_syscall *gsp, void *return_
 	p = trace_put_str(p, end, " == < ");
 	p = trace_put_hex(p, end, (unsigned long) ret);
 	p = trace_put_str(p, end, " (from ");
-	p = trace_put_str(p, end, syscall_names[gsp->syscall_number] ?: "(unknown)");
+	if (syscall_names[gsp->syscall_number]) p = trace_put_str(p, end, syscall_names[gsp->syscall_number]);
+	else                                    p = trace_put_dec(p, end, gsp->syscall_number);
 	p = trace_put_str(p, end, " @");
 	p = trace_put_hex(p, end, (unsigned long) return_addr - 2);
 	p = trace_put_str(p, end, ")\n");
