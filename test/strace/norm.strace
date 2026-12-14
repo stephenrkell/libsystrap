@@ -1,6 +1,26 @@
 #!/bin/sh
 
-sed -E '# When something looks like an outgoing call, put a chevron not the call (bracketed) form
+if [ x"$1" = x"x86_64" ]; then
+    filter_call_names () {
+        # my strace does not know some syscalls
+        # and knows too much about some (names ending '64')
+        sed -E 's/syscall_334/rseq/; s/syscall_318/getrandom/; s/([a-z]+)64 ([<>])/\1 \2/'
+    }
+else
+    # default
+    filter_call_names () {
+        cat
+    }
+fi
+
+sed -E '# If the first line is execve, drop it
+        1 s/.*execve.*//;
+        /^$/ d;
+        # When something looks like an outgoing call, put a chevron not the call (bracketed) form
         s/(\] +[a-z0-9_]+)\([^\)]*\)/\1 >/;
-        # Create a separate line for returns
-        s/(.*) > += /\1 >\n\1 < /'
+        # Create a separate line for returns, unless the return value is ?
+        s/(.*) > += ([^\?])/\1 >\n\1 < \2/;
+        # if the return value is ? just leave the outgoing call
+        s/(.*) > += \?/\1 >/;' | filter_call_names | \
+        awk  'BEGIN { pat="(\\.\\.([0-9a-f]+))"; } $0 ~ pat { hexnum=gensub(".*" pat ".*", "\\2", 1); l=gensub("(.*)" pat "(.*)", "\\1.." sprintf("%x", -2 + strtonum("0x" hexnum)) "\\4", 1); print l; }'
+        # ^^ decrease the addresses by two, because strace gives the return address not instr

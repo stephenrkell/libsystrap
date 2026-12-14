@@ -6,10 +6,28 @@
 
 # We retain only the last three hex digits of a syscall site, because
 # these do not vary depending on the load address.
+#
+# We first turn low-magnitude negative numbers as hex into signed decimal.
+# gawk has limited precision so we drop the top 16 bits and do the negation ourselves
+awk 'BEGIN { pat="(.*)0xffff([0-9a-f]{12})(.*)"; }
+  $0 ~ pat { numstr=gensub(pat, "\\2", 1);
+             val=strtonum("0x" numstr);
+             printf("%s%d%s\n",
+               gensub(pat, "\\1", 1),
+               -(281474976710656 - val) + 1,
+               gensub(pat, "\\3", 1)); next; }
+  { print $0; }' | \
 sed -E 's/@0x[0-9a-f]*([0-9a-f]{3})/@..\1/;
         s/\+0x[0-9a-f]*([0-9a-f]{3})/+..\1/;
         s/([^\+])0x[0-9a-f]{12,}/\1ADDRESS/g;
         s/== [0-9]+ ==/== PID ==/;
-        s/([<>] [a-z0-9_]+)\([^\)]*\)/\1/;
-        s/ < 0x[1-9a-f][0-9a-f]? / < POSNUM /'
-    
+        # argument lists get collapsed
+        s/(> [a-z0-9_]+)\([^\)]*\)/\1/;
+        # when a return value is a tid or pid, collapse to TID
+        s/< 0x[1-9a-f][0-9a-f]* (\(from (clone|fork|clone3|vfork|set_tid_address))/< TID \1/; 
+        s/ < 0x[1-9a-f][0-9a-f]? / < POSNUM /;
+        s/ < 0x0 / < 0 /'
+# Numbers in the range 1..255 are written as POSNUM
+# negative decimal numbers are left as-is, because they denote error codes.
+# positive high-magnitude hex numbers are also left as-is... hmm
+

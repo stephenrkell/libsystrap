@@ -18,6 +18,10 @@ default: generic-recursive $(ARCH)-recursive
 generic-recursive x86_64-recursive i386-recursive: %-recursive:
 	MODE=chain $(MAKE) -C $*
 	MODE=preload $(MAKE) -C $*
+# strace is just for chain, for now... we don't need to set MODE
+.PHONY: strace-recursive
+strace-recursive:
+	$(MAKE) -C strace
 
 .PHONY: client-recursive support-recursive
 client-recursive:

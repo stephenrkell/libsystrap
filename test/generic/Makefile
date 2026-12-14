@@ -1,43 +1,5 @@
-# Since our tests are supposed to be generic, we may want to run them
-# for multiple architectures, e.g. both x86_64 and i386.
-# So we provide a way to operate in a per-arch dir and vpath our sources to ..
-
-dirname := $(notdir $(realpath .))
-$(info dirname is $(dirname))
-ifeq ($(dirname),generic)
-# if we're run from 'generic', it might mean we want to run multiple
-# arches' tests in their own subdir... if we don't have ARCH
-
-ifeq ($(ARCH),)
-# no arch... set a default goal and use per-arch subdirs to do anything
-
-ifeq ($(MAKECMDGOALS),)
-# no goals? no problem
-GOALS := default
-endif
-# whatever your goals, we can make them
-.PHONY: $(GOALS)
-$(GOALS):
-	for arch in `m=$$(uname -m); case "$$m" in (x86_64) echo x86_64 i386 ;; (*) echo "$$m" ;; esac`; do \
-             mkdir -p $${arch} && \
-             $(MAKE) -C $${arch} -f ../Makefile $(GOALS); \
-        done
-else
-# yes-arch 'generic' dir case
-# we can run in-place
-srcroot := ../..
-endif # arch is empty
-
-# what next? we run our tests in-place, i.e. test rules follow endif
-
-else # ... our dirname is *not* generic
-# if run from another directory, assume it names the architecture
-# and is under
-
-# our dirname is *not* 'generic'
-ARCH ?= $(dirname)
-srcroot := ../../..
-endif
+include ../generic-setup.mk
+# Now we have ARCH
 
 # unless we are the default-goal-defining case (subdirs only), do some tests
 ifneq ($(dirname)$(ARCH)$(MAKECMDGOALS),generic)

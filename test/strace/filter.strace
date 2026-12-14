@@ -13,11 +13,13 @@ sed -E '# erase all but the last three hex digits of the call site address
         # collapse string literals, including the '...' abbreviation syntax
         s/"([^"]|[\\"])*"(\.\.\.)?/STRING/g;
         # when a return value like ENOENT is reiterated symbolically and with explanation,
-        # just print the first form it appears in (PROBLEM: want the numeric one, not the first one)
+        # just print the first form it appears in (CARE: want the numeric one; always the first one?)
         s/ = (-?[0-9]+) +(-?E[A-Z0-9]*) +\(.*\)/ = \1/;
+        # When a return value is a tid or pid, collapse to TID
+        s/((clone|fork|clone3|vfork|set_tid_address)\(.*) = [1-9][0-9]*/\1 = TID/;
         # collapse call args (must do AFTER collapsing smaller maybe-bracket-containing components
         s/(\] +[a-z0-9_]+)\([^\)]*\)/\1(ARGS)/;
         # When a return value is a small positive number, e.g. a file descriptor, collapse to POSNUM
-        s/= [1-9][0-9]{0,2}([^0-9]|$)/= POSNUM\1/;
+        s/= [1-9][0-9]?([^0-9]|$)/= POSNUM\1/;
         # Drop a final question-mark-filled address, e.g. at exit_group
         /^\[\?{16}\]/ d'

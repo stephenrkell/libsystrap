@@ -1,5 +1,18 @@
 #!/bin/sh
 
+echo "\$1 is $1" 1>&2
+if [ x"$1" = x"x86_64" ]; then
+    filter_call_names () {
+        # my trace-syscalls does not know some syscalls,
+        # and knows too much about some (names ending '64')
+        sed -E 's/21 ([<>])/access \1/; s/([a-z]+)64 ([<>])/\1 \2/'
+    }
+else
+    # default
+    filter_call_names () {
+        cat
+    }
+fi
 # the normalised strace gives us things like
 # [..a77] brk >
 # [..a77] brk < ADDRESS
@@ -14,13 +27,29 @@
 #
 # ... make ours look like that? Or we can change that....
 
-
 sed -E '# Put addresses at the beginning of the line
         s/== PID == (.*)(@(\.\.[0-9a-f]{3})?)(.*)/[\2] \1\4/;
         # For returns, re-output the syscall name so it resembles the call
         s/< (.*) \(from ([a-z0-9_]+).*\)/\2 < \1/;
         # For calls, put the > later
-        s/> ([a-z0-9_]+)/\1 >/;
+        s/> ([a-z0-9_]+)/\1 >/
+        # Do not write the at sign
+        s/@(\.\.[a-z0-9_]+)/\1/
         # Drop the "((unknown)+0x0)" and similar... we have no brackets left
-        s/ +\(.*\)//'
-        
+        s/ +\(.*\)//' | filter_call_names | \
+        awk 'BEGIN { pat="(0x[0-9a-f]+)"; }
+             $0 ~ pat { hexnum=gensub(".*" pat ".*", "\\1", 1);
+                        l=gensub("(.*)" pat "(.*)", "\\1" strtonum(hexnum) "\\3", 1);
+                        print l; next; }
+             { print $0; }'
+        # ^^ turn hex numbers into decimal
+
+# We also want to filter out the "extra" syscalls that come from the ld.so
+# as a result of the wraparound nature of our loader. Recall that we want
+# our loader to be "wraparound" so that it is visible to the debugger. But
+# this is an example scenario where this visibility *hinders* our intent.
+# Can we turn off wraparound? We use it to intercept dlopen, but do we really
+# use that? I think so, yes... in order for librunt introspection to work
+# on code that does dynamic loading. See libsystrap commit 71db9ef. If we
+# had "image maps", and librunt introspection was keyed on those, then we
+# would be OK.
