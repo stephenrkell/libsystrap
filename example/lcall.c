@@ -478,7 +478,8 @@ void *create_initial_low_stack(void)
 	bzero((void*)(LOW_STACK_TOP - LOW_STACK_SIZE), LOW_STACK_SIZE);
 	return (void*) LOW_STACK_TOP;
 #else
-	/* Nothing is mapped there currently. Either way! It's outside the low 2GB. */
+	/* Nothing is mapped there currently. Either way! It's outside the low 2GB.
+	 * FIXME: randomise placement. */
 	void *ret = raw_mmap((void*)(LOW_STACK_TOP - LOW_STACK_SIZE), LOW_STACK_SIZE,
 		PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_GROWSDOWN|MAP_STACK|MAP_FIXED_NOREPLACE,
 		-1, 0);
